@@ -61,7 +61,7 @@
   // ---------------- 表格列筛选（供应商管理 / 品种周转）：每列表头下方一个筛选控件 ----------------
   //   文本列：包含匹配；枚举列（负责人 / 定位 / 门店）：下拉；数值列：数字（精确）、最小-最大、>=n、>n、<=n、<n。
   function defaultSupplierCols() {
-    return { name: '', owner: 'all', varietyCount: '', amount: '', arrivalDays: '', paymentDays: '', settlement: '', note: '' };
+    return { name: '', owner: 'all', varietyCount: '', amount: '', arrivalDays: '', paymentDays: '', docType: 'all', payDuration: '', settlement: '', note: '' };
   }
   function defaultSupplierUi() {
     return { q: '', pos: 'all', cols: defaultSupplierCols(), formOpen: false, editingId: null };
@@ -184,6 +184,15 @@
     opts.push(['none', '未标注']);
     return opts;
   }
+  function docTypeFilterOptions() {
+    var counts = {};
+    (state.suppliers || []).forEach(function (s) { var t = String(s.docType || '').trim(); if (t) counts[t] = (counts[t] || 0) + 1; });
+    var names = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a] || a.localeCompare(b, 'zh-CN'); });
+    var opts = [['all', '全部']];
+    names.forEach(function (n) { opts.push([n, n]); });
+    opts.push(['__none__', '未填']);
+    return opts;
+  }
   function restoreColFilterFocus(key, s, en) {
     var el = document.querySelector('[data-col-filter="' + key + '"]');
     if (!el) return;
@@ -238,6 +247,8 @@
     if (!matchNumFilter(s.amount, f.amount)) return false;
     if (!matchNumFilter(s.arrivalDays, f.arrivalDays)) return false;
     if (!matchNumFilter(s.paymentDays, f.paymentDays)) return false;
+    if (!matchOwnerFilter(s.docType, f.docType)) return false;
+    if (!matchNumFilter(s.payDurationDays, f.payDuration)) return false;
     return true;
   }
   // 品种周转（商品维度）列筛选匹配
@@ -532,6 +543,8 @@
         owner: String(s.owner || '').trim(),
         arrivalDays: nonNegValue(s.arrivalDays),
         paymentDays: nonNegValue(s.paymentDays),
+        docType: s.docType === undefined ? undefined : String(s.docType || '').trim(),
+        payDurationDays: s.payDurationDays === undefined ? undefined : nonNegValue(s.payDurationDays),
         settlement: String(s.settlement || '').trim(),
         varietyCount: nonNegValue(s.varietyCount),
         amount: nonNegValue(s.amount),
@@ -966,11 +979,15 @@
     var ct = (m.contracts && typeof m.contracts === 'object') ? m.contracts : {};
     var ownerSkipRows = (typeof m.ownerSkippedRows === 'number') ? m.ownerSkippedRows : (typeof sm.ownerSkippedRows === 'number' ? sm.ownerSkippedRows : 0);
     var ownerSkipNote = '对码表中睿择编码（B 列）为空的行不计负责人' + (ownerSkipRows > 0 ? '（当前 ' + fmtNum(ownerSkipRows, 0, 0) + ' 行）' : '');
+    var payNote = (kind === 'suppliers' && (m.paymentSheet || sm.sup_withDocType))
+      ? '<li><strong>单据类型 / 供应商付款时长：</strong>取自「' + escapeHtml(m.paymentSource || '妙答原始数据.xlsx') + '」的「付款时长」表（' + fmtNum(sm.pay_duration_rows || 0, 0, 0) + ' 条单据，其中已支付 ' + fmtNum(sm.pay_duration_paidRows || 0, 0, 0) + ' 条），按「收款方」匹配供应商（' + fmtNum(sm.sup_withDocType || 0, 0, 0) + ' / ' + fmtNum(sm.suppliers || 0, 0, 0) + ' 家有单据）：<strong>单据类型</strong>取该供应商最新一张单据（按「首次提单日期」，同日按单据编号）的「单据类型」；<strong>供应商付款时长</strong> = 该供应商所有已支付单据（「支付日期」有值）的（支付日期 − 首次提单日期）时间差换算为天的平均值，保留 1 位小数；无单据或只有未支付单据时显示「—」，可在「编辑」中维护。</li>'
+      : '';
     var items;
     if (kind === 'suppliers') {
       items =
         '<li><strong>数据来源：</strong>《' + escapeHtml(m.source || '看板数据.xlsx') + '》的「采购 入库日期」（' + escapeHtml(m.purchaseRange || '') + '）与「供应商情况」工作表，按采购入库表的「供货单位」汇总为 ' + fmtNum(sm.suppliers || 0, 0, 0) + ' 家（其中 ' + fmtNum((sm.suppliers || 0) - (sm.sup_withArrival || 0), 0, 0) + ' 家仅见于供应商情况表、未发生购进）。</li>' +
         '<li><strong>负责人（采购负责人）：</strong>取自对码表「' + escapeHtml(m.ownerSheet || '对码关系 / 中宝睿择对码表和负责人') + '」的「采购负责人」，按「供货单位」匹配供应商名称（' + ownerSkipNote + '）：' + fmtNum(sm.sup_withOwner || 0, 0, 0) + ' / ' + fmtNum(sm.suppliers || 0, 0, 0) + ' 家供应商有负责人（同一供应商对应多个负责人时合并显示），其余留空，可在「编辑」中维护。</li>' +
+        payNote +
         '<li><strong>报货在途天数：</strong>「购进 · 正式」单据的 制单日期（视为品种入库日期）− 采购订单日期 的平均天数，保留 1 位小数；没有购进单据时留空。</li>' +
         '<li><strong>规模：</strong>「购进 · 正式」单据的品种数量（按商品编码去重）与含税金额合计（万元）。</li>' +
         (ct.matchedSuppliers
@@ -1090,6 +1107,12 @@
     lines.push('销量：7 天 ' + fmtNum(sm.turn_sales7 || 0, 0, 0) + '（' + (res.meta.sales7Range || '—') + '），30 天 ' + fmtNum(sm.turn_sales30 || 0, 0, 0) + (prTxt && prTxt !== '~' ? '；采购期间 ' + prTxt : '；未含采购入库表') + '；识别到 ' + fmtNum(sm.matchedStores || 0, 0, 0) + ' 家指定药房。');
     var skipRows = (typeof res.meta.ownerSkippedRows === 'number') ? res.meta.ownerSkippedRows : (sm.ownerSkippedRows || 0);
     lines.push('负责人：供应商 ' + fmtNum(sm.sup_withOwner || 0, 0, 0) + ' / ' + res.suppliers.length + ' 家有负责人，商品 ' + fmtNum(sm.turn_withOwner || 0, 0, 0) + ' / ' + res.turnItems.length + ' 个有负责人（来自对码表「采购负责人」' + (skipRows > 0 ? '；对码表中睿择编码（B 列）为空的行不计负责人，共 ' + fmtNum(skipRows, 0, 0) + ' 行' : '') + '）。');
+    if (res.meta.paymentSheet || sm.sup_withDocType) {
+      lines.push('单据类型 / 供应商付款时长：取自「付款时长」表（' + fmtNum(sm.pay_duration_rows || 0, 0, 0) + ' 条单据，已支付 ' + fmtNum(sm.pay_duration_paidRows || 0, 0, 0) + ' 条），' + fmtNum(sm.sup_withDocType || 0, 0, 0) + ' / ' + res.suppliers.length + ' 家有单据类型，' + fmtNum(sm.sup_withPayDuration || 0, 0, 0) + ' 家有付款时长（已支付单据的 支付日期 − 首次提单日期 平均天数）。');
+    } else {
+      var payKept = res.suppliers.filter(function (s) { return s.docType || s.payDurationDays != null; }).length;
+      lines.push('单据类型 / 供应商付款时长：表格未含「付款时长」工作表，沿用当前 ' + payKept + ' 家供应商已有的值。');
+    }
     var amtSrc = res.meta.amountSource || sm.turn_amtSource || 'cost';
     if (amtSrc === 'table') {
       var ac = res.meta.amountCols || {};
@@ -1215,6 +1238,30 @@
     return changed;
   }
 
+  // 一次性迁移：旧版本地数据中的看板供应商（kb_s_ 开头）还没有「单据类型 / 供应商付款时长」字段时，
+  // 按 id 从种子补齐（仅补缺，不覆盖已有值；手工新增供应商不参与）。
+  function migrateSupplierPayments() {
+    var seed = kanbanSeed();
+    if (!seed || !Array.isArray(seed.suppliers) || !state.suppliers.length) return 0;
+    var allKb = state.suppliers.every(function (s) { return String(s.id).indexOf('kb_s_') === 0; });
+    if (!allKb) return 0;
+    var byId = {};
+    seed.suppliers.forEach(function (x) { byId[x.id] = x; });
+    var changed = 0;
+    state.suppliers = state.suppliers.map(function (s) {
+      if (s.docType !== undefined || s.payDurationDays !== undefined) return s;
+      var ss = byId[s.id];
+      if (!ss) return s;
+      changed++;
+      var c = {};
+      Object.keys(s).forEach(function (k) { c[k] = s[k]; });
+      c.docType = String(ss.docType || '');
+      c.payDurationDays = (typeof ss.payDurationDays === 'number' && isFinite(ss.payDurationDays)) ? ss.payDurationDays : null;
+      return c;
+    });
+    return changed;
+  }
+
   // 一次性迁移：按种子 meta.turnVersion 判断，旧版本地种子数据（品种全部为 kb_t_ 开头）自动替换成当前口径种子；
   // 手工新增的品种与示例不受影响。
   function migrateTurnItems() {
@@ -1270,17 +1317,19 @@
     return { companies: companies, records: records };
   }
   var SAMPLE_SUPPLIERS = [
-    { name: '示例·华东大流通医药', owner: '陈国程', positions: ['大流通', '批发'], arrivalDays: 7, paymentDays: 30, settlement: '月结30天', varietyCount: 12, amount: 860, note: '华东区域主配，账期稳定' },
-    { name: '示例·康泰药业', owner: '许金亮', positions: ['药企'], arrivalDays: 15, paymentDays: 0, settlement: '预付款', varietyCount: 4, amount: 320, note: '厂家直供，需预付' },
-    { name: '示例·乐药优选供应链', owner: '', positions: ['乐药', '贴牌'], arrivalDays: 5, paymentDays: 15, settlement: '票到付款', varietyCount: 9, amount: 540, note: '乐药平台比价采购' },
-    { name: '示例·北方医药批发', owner: '', positions: ['批发', '大流通'], arrivalDays: 10, paymentDays: 45, settlement: '月结45天', varietyCount: 18, amount: 1120, note: '' },
-    { name: '示例·仁和贴牌事业部', owner: '', positions: ['贴牌', '药企'], arrivalDays: 20, paymentDays: 30, settlement: '月结30天', varietyCount: 6, amount: 260, note: '贴牌 OEM，起订量较高' }
+    { name: '示例·华东大流通医药', owner: '陈国程', positions: ['大流通', '批发'], arrivalDays: 7, paymentDays: 30, docType: '对公付款', payDurationDays: 3.5, settlement: '月结30天', varietyCount: 12, amount: 860, note: '华东区域主配，账期稳定' },
+    { name: '示例·康泰药业', owner: '许金亮', positions: ['药企'], arrivalDays: 15, paymentDays: 0, docType: '预付款', payDurationDays: 1.2, settlement: '预付款', varietyCount: 4, amount: 320, note: '厂家直供，需预付' },
+    { name: '示例·乐药优选供应链', owner: '', positions: ['乐药', '贴牌'], arrivalDays: 5, paymentDays: 15, docType: '对公付款', payDurationDays: 4.8, settlement: '票到付款', varietyCount: 9, amount: 540, note: '乐药平台比价采购' },
+    { name: '示例·北方医药批发', owner: '', positions: ['批发', '大流通'], arrivalDays: 10, paymentDays: 45, docType: '对公付款', payDurationDays: 6.1, settlement: '月结45天', varietyCount: 18, amount: 1120, note: '' },
+    { name: '示例·仁和贴牌事业部', owner: '', positions: ['贴牌', '药企'], arrivalDays: 20, paymentDays: 30, docType: '预付款', payDurationDays: 2.0, settlement: '月结30天', varietyCount: 6, amount: 260, note: '贴牌 OEM，起订量较高' }
   ];
   function generateSampleSuppliers() {
     return SAMPLE_SUPPLIERS.map(function (s, i) {
       return {
         id: 'sample_s' + (i + 1), name: s.name, owner: s.owner || '',
-        arrivalDays: s.arrivalDays, paymentDays: s.paymentDays, settlement: s.settlement,
+        arrivalDays: s.arrivalDays, paymentDays: s.paymentDays,
+        docType: s.docType || '', payDurationDays: s.payDurationDays == null ? null : s.payDurationDays,
+        settlement: s.settlement,
         varietyCount: s.varietyCount, amount: s.amount, positions: s.positions.slice(), note: s.note
       };
     });
@@ -2387,6 +2436,10 @@
     if (v == null || !isFinite(v)) return '—';
     return fmtNum(v, digits == null ? 1 : digits, 0);
   }
+  function payDurHtml(v) {
+    if (v == null || !isFinite(v)) return '<span class="empty-cell">—</span>';
+    return fmtNum(v, 1, 1);
+  }
   function parseOptionalNonNeg(raw) {
     var res = parseImportNumber(raw);
     if (res.empty) return { value: null };
@@ -2440,7 +2493,7 @@
       else if (f.pos !== 'all') { if (s.positions.indexOf(f.pos) < 0) return false; }
       if (!supplierColsMatch(s)) return false;
       if (!q) return true;
-      var hay = [s.name, s.owner || '', s.settlement, s.note, s.contractTerms, s.contractFile, s.positions.join(' ')].join(' ').toLowerCase();
+      var hay = [s.name, s.owner || '', s.docType || '', s.settlement, s.note, s.contractTerms, s.contractFile, s.positions.join(' ')].join(' ').toLowerCase();
       return hay.indexOf(q) >= 0;
     });
   }
@@ -2453,6 +2506,7 @@
       arrivalRange: minMaxOf(list.map(function (s) { return s.arrivalDays; })),
       paymentAvg: avgOf(list.map(function (s) { return s.paymentDays; })),
       paymentRange: minMaxOf(list.map(function (s) { return s.paymentDays; })),
+      payDurationAvg: avgOf(list.map(function (s) { return s.payDurationDays; })),
       posCounts: SUPPLIER_POSITIONS.map(function (p) {
         return { name: p, count: list.filter(function (s) { return s.positions.indexOf(p) >= 0; }).length };
       })
@@ -2465,14 +2519,14 @@
         if (state.suppliers[i].id === ui.suppliers.editingId) { editing = state.suppliers[i]; break; }
       }
     }
-    var s = editing || { name: '', owner: '', arrivalDays: null, paymentDays: null, settlement: '', varietyCount: null, amount: null, positions: [], note: '', contractTerms: '', contractFile: '', paymentBasis: 'estimate' };
+    var s = editing || { name: '', owner: '', arrivalDays: null, paymentDays: null, docType: '', payDurationDays: null, settlement: '', varietyCount: null, amount: null, positions: [], note: '', contractTerms: '', contractFile: '', paymentBasis: 'estimate' };
     var checks = SUPPLIER_POSITIONS.map(function (p) {
       var on = s.positions.indexOf(p) >= 0;
       return '<label class="check-chip"><input type="checkbox" name="positions" value="' + escapeHtml(p) + '"' + (on ? ' checked' : '') + '><span>' + escapeHtml(p) + '</span></label>';
     }).join('');
     return '<section class="panel form-panel" id="supplierFormPanel" aria-label="' + (editing ? '编辑供应商' : '新增供应商') + '">' +
       '<div class="panel-head"><div><h3 class="panel-title">' + (editing ? '编辑供应商 · ' + escapeHtml(editing.name) : '新增供应商') + '</h3>' +
-      '<p class="panel-sub">带 * 为必填；数值留空表示暂未掌握；定位可多选，一家供应商可同时属于多个定位。付款依据标记（合同 / 估算）随看板数据载入生成：合同明确账期的标「合同」，无合同依据的标「估算」。</p></div></div>' +
+      '<p class="panel-sub">带 * 为必填；数值留空表示暂未掌握；定位可多选，一家供应商可同时属于多个定位。付款依据标记（合同 / 估算）随看板数据载入生成：合同明确账期的标「合同」，无合同依据的标「估算」。单据类型、供应商付款时长取自「付款时长」表（单据类型取最新一张单据，付款时长为已支付单据的平均天数），可在此修正。</p></div></div>' +
       '<form id="supplierForm" class="entity-form" autocomplete="off" novalidate>' +
         '<div class="form-grid">' +
           '<div class="form-field span-2"><label for="supName">供应商名称 <span class="req">*</span></label>' +
@@ -2485,6 +2539,11 @@
             '<input class="text-input" id="supArrival" name="arrivalDays" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.arrivalDays)) + '" placeholder="如：7"></div>' +
           '<div class="form-field"><label for="supPayment">付款周期（天）</label>' +
             '<input class="text-input" id="supPayment" name="paymentDays" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.paymentDays)) + '" placeholder="如：30"></div>' +
+          '<div class="form-field"><label for="supDocType">单据类型</label>' +
+            '<input class="text-input" id="supDocType" name="docType" list="docTypeSuggestions" maxlength="20" value="' + escapeHtml(s.docType || '') + '" placeholder="如：预付款、对公付款">' +
+            '<datalist id="docTypeSuggestions"><option value="预付款"></option><option value="对公付款"></option></datalist></div>' +
+          '<div class="form-field"><label for="supPayDuration">供应商付款时长（天）</label>' +
+            '<input class="text-input" id="supPayDuration" name="payDurationDays" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.payDurationDays)) + '" placeholder="如：3.2"></div>' +
           '<div class="form-field"><label for="supVariety">品种数量（个）</label>' +
             '<input class="text-input" id="supVariety" name="varietyCount" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.varietyCount)) + '" placeholder="如：12"></div>' +
           '<div class="form-field"><label for="supAmount">规模金额（万元）</label>' +
@@ -2525,6 +2584,8 @@
       '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'amount', f.amount, true, '规模金额（万元）') + '</th>' +
       '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'arrivalDays', f.arrivalDays, true, '报货在途天数') + '</th>' +
       '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'paymentDays', f.paymentDays, true, '付款周期') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterSelectHtml('sup', 'docType', f.docType, docTypeFilterOptions(), '单据类型') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'payDuration', f.payDuration, true, '供应商付款时长') + '</th>' +
       '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'settlement', f.settlement, false, '结算方式') + '</th>' +
       '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'note', f.note, false, '付款依据 / 备注') + '</th>' +
       '<th scope="col" class="col-filter-cell"></th>' +
@@ -2534,7 +2595,7 @@
     var isEmpty = !list.length;
     var st = supplierStats(list);
     var rows = isEmpty
-      ? '<tr class="empty-row"><td colspan="10">没有符合筛选条件的供应商。可调整列筛选、搜索词或定位筛选，或点击「清除列筛选」。</td></tr>'
+      ? '<tr class="empty-row"><td colspan="12">没有符合筛选条件的供应商。可调整列筛选、搜索词或定位筛选，或点击「清除列筛选」。</td></tr>'
       : list.map(function (s) {
       var pos = s.positions.length
         ? s.positions.map(function (p) { return '<span class="pos-tag" data-pos="' + escapeHtml(p) + '">' + escapeHtml(p) + '</span>'; }).join('')
@@ -2547,6 +2608,8 @@
         '<td class="num">' + (s.amount == null ? '<span class="empty-cell">—</span>' : fmtNum(s.amount, 2, 2)) + '</td>' +
         '<td class="num">' + fmtDays(s.arrivalDays) + '</td>' +
         '<td class="num">' + fmtDays(s.paymentDays) + basisTagHtml(s) + '</td>' +
+        '<td>' + (s.docType ? escapeHtml(s.docType) : '<span class="empty-cell">—</span>') + '</td>' +
+        '<td class="num">' + payDurHtml(s.payDurationDays) + '</td>' +
         '<td class="settle-cell"' + (s.contractTerms ? ' title="' + escapeHtml(s.contractTerms) + '"' : '') + '>' + (s.settlement ? escapeHtml(s.settlement) : '<span class="empty-cell">—</span>') + '</td>' +
         '<td class="note-cell"' + (s.note ? ' title="' + escapeHtml(s.note) + '"' : '') + '>' + (s.note ? escapeHtml(s.note) : '<span class="empty-cell">—</span>') + '</td>' +
         '<td class="action-cell"><button type="button" class="btn btn-sm" data-action="supplier-edit" data-id="' + escapeHtml(s.id) + '">编辑</button> <button type="button" class="btn btn-sm btn-danger" data-action="supplier-delete" data-id="' + escapeHtml(s.id) + '">删除</button></td>' +
@@ -2560,6 +2623,8 @@
       '<td class="num">' + (st.amountSum == null ? '—' : fmtNum(st.amountSum, 2, 2)) + '</td>' +
       '<td class="num">' + fmtDays(st.arrivalAvg) + '</td>' +
       '<td class="num">' + fmtDays(st.paymentAvg) + '</td>' +
+      '<td>—</td>' +
+      '<td class="num">' + fmtDays(st.payDurationAvg) + '</td>' +
       '<td>—</td><td>—</td><td></td>' +
     '</tr>';
     var contractN = list.filter(function (s) { return s.paymentBasis === 'contract'; }).length;
@@ -2573,6 +2638,8 @@
           '<th scope="col" class="num"><span class="th-name">规模金额</span><span class="th-unit">万元</span></th>' +
           '<th scope="col" class="num"><span class="th-name">报货在途天数</span><span class="th-unit">天</span></th>' +
           '<th scope="col" class="num"><span class="th-name">付款周期</span><span class="th-unit">天</span></th>' +
+          '<th scope="col">单据类型</th>' +
+          '<th scope="col" class="num"><span class="th-name">供应商付款时长</span><span class="th-unit">天</span></th>' +
           '<th scope="col">结算方式（合同摘要）</th>' +
           '<th scope="col">付款依据 / 备注</th>' +
           '<th scope="col">操作</th>' +
@@ -2581,7 +2648,7 @@
         (isEmpty ? '' : '<tfoot>' + totalRow + '</tfoot>') +
       '</table>' +
     '</div>' +
-    '<div class="table-footnote"><span>合计 / 平均基于当前显示的 ' + list.length + ' 家供应商；表头下方每列可筛选（列筛选与上方搜索、定位筛选叠加生效；数值列输入数字精确匹配、最小-最大 或 >=n / <=n）；报货在途天数、付款周期为已填值供应商的简单平均。付款周期中 ' + contractN + ' 家标「合同」为上游合同明确的账期，其余按结算方式估算；悬停「付款周期」「结算方式」可看合同条款要点。</span></div>';
+    '<div class="table-footnote"><span>合计 / 平均基于当前显示的 ' + list.length + ' 家供应商；表头下方每列可筛选（列筛选与上方搜索、定位筛选叠加生效；数值列输入数字精确匹配、最小-最大 或 >=n / <=n）；报货在途天数、付款周期、供应商付款时长为已填值供应商的简单平均。单据类型取「付款时长」表最新一张单据（按首次提单日期，同日按单据编号）的「单据类型」；供应商付款时长 = 已支付单据（支付日期有值）的（支付日期 − 首次提单日期）平均天数（按日期时间差换算为天，保留 1 位小数），无单据显示「—」。付款周期中 ' + contractN + ' 家标「合同」为上游合同明确的账期，其余按结算方式估算；悬停「付款周期」「结算方式」可看合同条款要点。</span></div>';
   }
   function renderSuppliers() {
     var root = $('#view-suppliers');
@@ -2589,7 +2656,7 @@
     var all = state.suppliers;
     var hasData = all.length > 0;
     var html = '<div class="view-head">' +
-      '<div><h2 class="view-title">供应商管理</h2><p class="view-sub">维护供应商的负责人（采购负责人）、报货在途天数、付款周期、结算方式（含上游合同付款条款）、规模（品种数量、金额）与定位；付款周期旁标注依据（合同 / 估算）；规模为静态档案，可随时修改，所有修改自动保存到本机。</p></div>' +
+      '<div><h2 class="view-title">供应商管理</h2><p class="view-sub">维护供应商的负责人（采购负责人）、报货在途天数、付款周期、单据类型、供应商付款时长（付款时长表）、结算方式（含上游合同付款条款）、规模（品种数量、金额）与定位；付款周期旁标注依据（合同 / 估算）；规模为静态档案，可随时修改，所有修改自动保存到本机。</p></div>' +
       '<div class="head-actions">' +
         '<button type="button" class="btn" data-action="import-kanban-xlsx" title="选择与《看板数据.xlsx》相同结构的表格（.xlsx），在本机重新计算供应商与品种周转">导入看板表格（.xlsx）</button>' +
         '<button type="button" class="btn" data-action="export-suppliers"' + (hasData ? '' : ' disabled') + '>导出 CSV</button>' +
@@ -2653,7 +2720,7 @@
     }).join('') + '<option value="none"' + (ui.suppliers.pos === 'none' ? ' selected' : '') + '>未标注定位</option>';
 
     html += '<div class="toolbar">' +
-      '<input type="search" class="text-input search-input" id="supplierSearch" placeholder="搜索名称、负责人、结算方式、合同条款…" aria-label="搜索供应商" value="' + escapeHtml(ui.suppliers.q) + '">' +
+      '<input type="search" class="text-input search-input" id="supplierSearch" placeholder="搜索名称、负责人、单据类型、结算方式、合同条款…" aria-label="搜索供应商" value="' + escapeHtml(ui.suppliers.q) + '">' +
       '<select class="text-input" id="supplierPosFilter" aria-label="按定位筛选">' + filterOpts + '</select>' +
       '<span class="entry-count" id="supplierFilterCount" role="status" aria-live="polite"></span>' +
       '<button type="button" class="btn btn-sm" id="supClearColFilters" data-action="clear-sup-colfilters"' + (supColsActiveCount() ? '' : ' disabled') + '>清除列筛选</button>' +
@@ -2706,6 +2773,7 @@
     var fields = [
       ['arrivalDays', 'supArrival', '报货在途天数'],
       ['paymentDays', 'supPayment', '付款周期'],
+      ['payDurationDays', 'supPayDuration', '供应商付款时长'],
       ['varietyCount', 'supVariety', '品种数量'],
       ['amount', 'supAmount', '规模金额']
     ];
@@ -2731,11 +2799,15 @@
     var contractFile = String(contractFileEl ? contractFileEl.value : '').trim();
     var ownerEl = document.getElementById('supOwner');
     var owner = String(ownerEl ? ownerEl.value : '').trim().slice(0, 20);
+    var docTypeEl = document.getElementById('supDocType');
+    var docType = String(docTypeEl ? docTypeEl.value : '').trim().slice(0, 20);
     if (editing) {
       editing.name = name;
       editing.owner = owner;
       editing.arrivalDays = nums.arrivalDays;
       editing.paymentDays = nums.paymentDays;
+      editing.docType = docType;
+      editing.payDurationDays = nums.payDurationDays;
       editing.settlement = settlement;
       editing.varietyCount = nums.varietyCount;
       editing.amount = nums.amount;
@@ -2746,7 +2818,8 @@
     } else {
       state.suppliers.push({
         id: uid('sup_'), name: name, owner: owner,
-        arrivalDays: nums.arrivalDays, paymentDays: nums.paymentDays, settlement: settlement,
+        arrivalDays: nums.arrivalDays, paymentDays: nums.paymentDays,
+        docType: docType, payDurationDays: nums.payDurationDays, settlement: settlement,
         varietyCount: nums.varietyCount, amount: nums.amount, positions: positions, note: note,
         contractTerms: contractTerms, contractFile: contractFile, paymentBasis: 'estimate'
       });
@@ -2779,7 +2852,7 @@
     if (!state.suppliers.length) { toast('当前没有可导出的供应商', 'error'); return; }
     var list = filteredSuppliers();
     if (!list.length) { toast('当前筛选条件下没有可导出的供应商', 'error'); return; }
-    var header = ['供应商', '负责人', '定位', '品种数量(个)', '规模金额(万元)', '报货在途天数(天)', '付款周期(天)', '付款依据', '结算方式', '合同条款', '合同文件', '备注'];
+    var header = ['供应商', '负责人', '定位', '品种数量(个)', '规模金额(万元)', '报货在途天数(天)', '付款周期(天)', '单据类型', '供应商付款时长(天)', '付款依据', '结算方式', '合同条款', '合同文件', '备注'];
     var rows = list.map(function (s) {
       return [
         s.name, s.owner || '', s.positions.join('、'),
@@ -2787,6 +2860,8 @@
         s.amount == null ? '' : round2(s.amount),
         s.arrivalDays == null ? '' : s.arrivalDays,
         s.paymentDays == null ? '' : s.paymentDays,
+        s.docType || '',
+        s.payDurationDays == null ? '' : s.payDurationDays,
         s.paymentBasis === 'contract' ? '合同' : (s.paymentBasis === 'estimate' ? '估算' : ''),
         s.settlement, s.contractTerms || '', s.contractFile || '', s.note
       ];
@@ -4101,8 +4176,9 @@
     await loadState();
     var migrated = migrateContractTerms();
     var ownersMigrated = migrateSupplierOwners();
+    var payMigrated = migrateSupplierPayments();
     var turnMigrated = migrateTurnItems();
-    if (migrated || ownersMigrated || turnMigrated) { await flushSave(); }
+    if (migrated || ownersMigrated || payMigrated || turnMigrated) { await flushSave(); }
     await initBrand();
     ui.period = latestDataPeriod() || currentPeriod();
     if (!getMetric(ui.chartMetric)) ui.chartMetric = state.metrics[0] ? state.metrics[0].id : 'revenue';
@@ -4114,6 +4190,7 @@
     var notes = [];
     if (migrated) notes.push('已按上游合同更新 ' + migrated + ' 家供应商的付款依据');
     if (ownersMigrated) notes.push('已按对码表规则更新 ' + ownersMigrated + ' 家供应商的负责人（睿择编码为空的行不计负责人）');
+    if (payMigrated) notes.push('已按「付款时长」表补充 ' + payMigrated + ' 家供应商的单据类型 / 供应商付款时长');
     if (turnMigrated) notes.push('已按最新看板口径更新 ' + turnMigrated + ' 个商品周转记录（金额口径周转 + 负责人）');
     if (notes.length) toast(notes.join('；'));
   }

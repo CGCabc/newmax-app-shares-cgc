@@ -48,6 +48,8 @@ import collections
 import openpyxl
 
 DEFAULT_XLSX = r"C:/Users/EDY/Desktop/看板数据.xlsx"
+PAYMENTS_XLSX = r"C:/Users/EDY/Desktop/妙答原始数据.xlsx"   # 「付款时长」表来源（可选；不存在时跳过）
+PAYMENT_SHEET = "付款时长"
 OUT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "kanban-seed.js")
 TERMS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contract_payment_terms.json")
 
@@ -153,7 +155,87 @@ def split_zb_name(raw):
     return parts[0], (parts[1].strip() if len(parts) > 1 else "")
 
 
-def build(xlsx_path):
+def norm_payee_name(name):
+    """付款时长表「收款方」名称规范化：去空白；末尾「有限公」补全为「有限公司」。"""
+    s = re.sub(r"\s+", "", str(name or ""))
+    if s.endswith("有限公"):
+        s += "司"
+    return s
+
+
+def load_payment_stats(payments_path, supplier_names):
+    """读取《妙答原始数据.xlsx》的「付款时长」表，计算每家供应商的单据类型与付款时长。
+
+    - 按「收款方」匹配供应商名称（规范化后精确匹配）。
+    - 单据类型：该供应商最新一张单据（按「首次提单日期」最大，其次「单据编号」最大）的「单据类型」，
+      不限付款状态（待审批 / 待付款 / 付款中 / 已退回 也按最新一张单据取值）。
+    - 供应商付款时长：该供应商所有已支付单据（「支付日期」有值）的
+      （支付日期 − 首次提单日期）时间差换算为天的平均值，保留 1 位小数；无已支付单据为 None。
+    返回 (stats, info)；文件或工作表不存在时返回 ({}, info)。
+    """
+    info = {"sheet": "", "source": "", "rows": 0, "paidRows": 0, "matched": 0, "unmatched": 0}
+    if not payments_path or not os.path.exists(payments_path):
+        return {}, info
+    try:
+        wb = openpyxl.load_workbook(payments_path, read_only=True, data_only=True)
+    except Exception:
+        return {}, info
+    if PAYMENT_SHEET not in wb.sheetnames:
+        return {}, info
+    ws = wb[PAYMENT_SHEET]
+    rows = list(ws.iter_rows(values_only=True))
+    if not rows:
+        return {}, info
+    hdr = [norm(h) for h in rows[0]]
+    need = ["收款方", "单据类型", "支付日期", "首次提单日期"]
+    if any(c not in hdr for c in need):
+        return {}, info
+    ci = {h: i for i, h in enumerate(hdr)}
+    c_no = ci.get("单据编号", -1)
+    sup_set = set(supplier_names)
+    info["sheet"] = PAYMENT_SHEET
+    info["source"] = os.path.basename(payments_path)
+    acc = {}
+    unmatched = set()
+    for r in rows[1:]:
+        if r is None:
+            continue
+        if not any(v not in (None, "") for v in r):
+            continue
+        info["rows"] += 1
+        payee = norm_payee_name(r[ci["收款方"]])
+        if payee not in sup_set:
+            if payee:
+                unmatched.add(payee)
+            continue
+        a = acc.setdefault(payee, {"latest_key": None, "docType": "", "durs": []})
+        fd = parse_dt(r[ci["首次提单日期"]])
+        pd = parse_dt(r[ci["支付日期"]])
+        bid = ""
+        if c_no >= 0 and r[c_no] is not None:
+            bid = str(r[c_no]).strip()
+        key = (fd or datetime.datetime(1900, 1, 1), bid)
+        if a["latest_key"] is None or key > a["latest_key"]:
+            a["latest_key"] = key
+            a["docType"] = str(r[ci["单据类型"]] or "").strip()
+        if pd is not None and fd is not None:
+            a["durs"].append((pd - fd).total_seconds() / 86400.0)
+            info["paidRows"] += 1
+    stats = {}
+    for name, a in acc.items():
+        stats[name] = {
+            "docType": a["docType"],
+            "payDurationDays": round1(sum(a["durs"]) / len(a["durs"])) if a["durs"] else None,
+            "paidDocs": len(a["durs"]),
+        }
+    info["matched"] = len(stats)
+    info["unmatched"] = len(unmatched)
+    return stats, info
+
+
+def build(xlsx_path, payments_path=None):
+    if payments_path is None:
+        payments_path = PAYMENTS_XLSX
     wb = openpyxl.load_workbook(xlsx_path, data_only=True)
 
     # ---------------- 1. 采购 入库日期 ----------------
@@ -330,6 +412,8 @@ def build(xlsx_path):
 
     suppliers = []
     terms, terms_meta = load_contract_terms()
+    # 付款时长（《妙答原始数据.xlsx》「付款时长」表）：单据类型取最新一张单据；供应商付款时长 = 已支付单据（支付日期 − 首次提单日期）平均天数
+    pay_stats, pay_info = load_payment_stats(payments_path, sup_names)
     for i, name in enumerate(sup_names):
         se = sup.get(name)
         st = settle.get(name, {})
@@ -376,6 +460,8 @@ def build(xlsx_path):
             "owner": supplier_owner(name),
             "arrivalDays": round1(arrival) if arrival is not None else None,
             "paymentDays": pdays,
+            "docType": pay_stats.get(name, {}).get("docType", ""),
+            "payDurationDays": pay_stats.get(name, {}).get("payDurationDays"),
             "settlement": settlement,
             "varietyCount": variety,
             "amount": amount,
@@ -986,6 +1072,13 @@ def build(xlsx_path):
         "sup_withOwner": sum(1 for s in suppliers if s.get("owner")),
         "ownerSkippedRows": skipped_owner_rows,
         "sup_withSettlement": sum(1 for s in suppliers if s["settlement"]),
+        "sup_withDocType": sum(1 for s in suppliers if s.get("docType")),
+        "sup_withPayDuration": sum(1 for s in suppliers if s.get("payDurationDays") is not None),
+        "sup_docType": dict(collections.Counter(s.get("docType") for s in suppliers if s.get("docType"))),
+        "pay_duration_rows": pay_info.get("rows", 0),
+        "pay_duration_paidRows": pay_info.get("paidRows", 0),
+        "pay_duration_matched": pay_info.get("matched", 0),
+        "pay_duration_unmatched": pay_info.get("unmatched", 0),
         "sup_withContract": sup_contract,
         "sup_contractFile": sup_contract_file,
         "sup_pos": dict(collections.Counter(p for s in suppliers for p in s["positions"])),
@@ -1044,7 +1137,7 @@ def build(xlsx_path):
         "meta": {
             "source": "看板数据.xlsx",
             "generatedAt": datetime.date.today().isoformat(),
-            "sheets": ["采购 入库日期", "日销售数据", "摇钱树库存", "供应商情况", zb_sheet or "中宝库存1229"],
+            "sheets": ["采购 入库日期", "日销售数据", "摇钱树库存", "供应商情况", zb_sheet or "中宝库存1229"] + ([PAYMENT_SHEET] if pay_info.get("sheet") else []),
             "sellingCols": {"sales7": "安全库存(近7天销量)", "sales30": "安全库存(近30天销量)"},
             "salesChannel": "汇总（= 仓库 + 门店，每个门店的销量汇总）",
             "purchaseRange": " ~ ".join(summary["purchaseRange"]) if summary["purchaseRange"] and summary["purchaseRange"][0] else "",
@@ -1054,6 +1147,8 @@ def build(xlsx_path):
             "amountSource": "table" if has_table_amt else "cost",
             "ownerSheet": owner_sheet or "",
             "ownerSkippedRows": skipped_owner_rows,
+            "paymentSheet": pay_info.get("sheet", ""),
+            "paymentSource": pay_info.get("source", ""),
             "amountCols": {k: (hdr2[i] if i is not None else "") for k, i in amt_cols.items()},
             "targetDays": TARGET_DAYS,
             "stores": STORE_NAMES,
@@ -1075,7 +1170,8 @@ def build(xlsx_path):
 
 def main():
     xlsx = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_XLSX
-    seed, summary = build(xlsx)
+    payments = sys.argv[2] if len(sys.argv) > 2 else PAYMENTS_XLSX
+    seed, summary = build(xlsx, payments)
     os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
     payload = json.dumps(seed, ensure_ascii=False, separators=(",", ":"))
     with open(OUT_PATH, "w", encoding="utf-8", newline="\n") as f:

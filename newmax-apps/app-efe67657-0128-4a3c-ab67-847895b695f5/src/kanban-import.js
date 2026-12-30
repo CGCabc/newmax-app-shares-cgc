@@ -479,7 +479,7 @@
   function neededSheet(name) {
     if (name === '采购 入库日期' || name === '日销售数据' || name === '日销售备货报表' || name === '摇钱树库存' || name === '供应商情况') return true;
     if (name.indexOf('中宝库存') === 0) return true;
-    if (name.indexOf('对码') >= 0 || name === '门店摇钱树对照关系') return true;
+    if (name.indexOf('对码') >= 0 || name === '门店摇钱树对照关系' || name === '付款时长') return true;
     return false;
   }
 
@@ -724,6 +724,76 @@
       return pos;
     }
 
+    // ---------- 2c. 付款时长表（《妙答原始数据.xlsx》「付款时长」，可选）：单据类型取最新一张单据；供应商付款时长 = 已支付单据（支付日期 − 首次提单日期）平均天数 ----------
+    function normPayeeName(name) {
+      var s = str(name).replace(/\s+/g, '');
+      if (/有限公$/.test(s)) s += '司'; // 收款方笔误「…有限公」补全为「…有限公司」
+      return s;
+    }
+    var payStats = null; // 供应商名 -> { docType, payDurationDays, paidDocs }
+    var payInfo = { sheet: '', rows: 0, paidRows: 0, matched: 0, unmatched: 0 };
+    var payRows = sheets['付款时长'] || null;
+    if (payRows && payRows.length) {
+      var pHeader = trimRow(payRows[0] || []);
+      var pPayee = pHeader.indexOf('收款方'), pType = pHeader.indexOf('单据类型'), pPay = pHeader.indexOf('支付日期'), pFirst = pHeader.indexOf('首次提单日期'), pNo = pHeader.indexOf('单据编号');
+      if (pPayee >= 0 && pType >= 0 && pPay >= 0 && pFirst >= 0) {
+        var payTargets = {};
+        if (carriedSuppliers) {
+          (Array.isArray(opts.existingSuppliers) ? opts.existingSuppliers : []).forEach(function (x) { if (x && x.name) payTargets[normPayeeName(x.name)] = x.name; });
+        } else {
+          supNames.forEach(function (n) { payTargets[normPayeeName(n)] = n; });
+        }
+        var pAcc = {}, pUnmatched = {};
+        for (var pi = 1; pi < payRows.length; pi++) {
+          var pr = payRows[pi];
+          if (!pr) continue;
+          var pAny = false;
+          for (var pk = 0; pk < pr.length; pk++) { if (pr[pk] !== null && pr[pk] !== undefined && pr[pk] !== '') { pAny = true; break; } }
+          if (!pAny) continue;
+          payInfo.rows++;
+          var pName = normPayeeName(pr[pPayee]);
+          var pCanon = payTargets[pName];
+          if (!pCanon) { if (pName) pUnmatched[pName] = true; continue; }
+          if (!pAcc[pCanon]) pAcc[pCanon] = { latestKey: null, latestNo: '', docType: '', durs: [] };
+          var pA = pAcc[pCanon];
+          var pFd = parseDt(pr[pFirst]), pPd = parseDt(pr[pPay]);
+          var pBid = pNo >= 0 ? str(pr[pNo]).trim() : '';
+          var pKey = pFd ? pFd.getTime() : -8640000000000000;
+          if (pA.latestKey === null || pKey > pA.latestKey || (pKey === pA.latestKey && pBid > pA.latestNo)) {
+            pA.latestKey = pKey; pA.latestNo = pBid; pA.docType = str(pr[pType]).trim();
+          }
+          if (pPd && pFd) { pA.durs.push((pPd.getTime() - pFd.getTime()) / 86400000); payInfo.paidRows++; }
+        }
+        payStats = {};
+        Object.keys(pAcc).forEach(function (nm) {
+          var a = pAcc[nm];
+          var avg = null;
+          if (a.durs.length) { var sumD = 0; for (var di = 0; di < a.durs.length; di++) sumD += a.durs[di]; avg = round1(sumD / a.durs.length); }
+          payStats[nm] = { docType: a.docType, payDurationDays: avg, paidDocs: a.durs.length };
+        });
+        payInfo.sheet = '付款时长';
+        payInfo.matched = Object.keys(payStats).length;
+        payInfo.unmatched = Object.keys(pUnmatched).length;
+      }
+    }
+    // 表格未含「付款时长」表时（如《看板数据.xlsx》）：沿用当前供应商档案中同名供应商的单据类型 / 付款时长（有值时）
+    var prevPay = {};
+    (Array.isArray(opts.existingSuppliers) ? opts.existingSuppliers : []).forEach(function (x) {
+      if (!x || !x.name) return;
+      var kPay = normPayeeName(x.name);
+      if (!prevPay[kPay] && (x.docType || (typeof x.payDurationDays === 'number' && isFinite(x.payDurationDays)))) {
+        prevPay[kPay] = { docType: String(x.docType || ''), payDurationDays: (typeof x.payDurationDays === 'number' && isFinite(x.payDurationDays)) ? x.payDurationDays : null };
+      }
+    });
+    function payFieldsFor(name) {
+      if (payStats) {
+        var ps = payStats[name];
+        return ps ? { docType: ps.docType || '', payDurationDays: (ps.payDurationDays == null ? null : ps.payDurationDays) } : { docType: '', payDurationDays: null };
+      }
+      var pv = prevPay[normPayeeName(name)];
+      return pv ? { docType: pv.docType, payDurationDays: pv.payDurationDays } : { docType: '', payDurationDays: null };
+    }
+
     var contracts = opts.contracts || null; // { 供应商名: { settlement, paymentDays, contract, files } }
     var contractsMeta = opts.contractsMeta || {};
     var suppliers = [];
@@ -739,6 +809,9 @@
         if (ow) c.owner = ow;
         else if (skippedOwnerSups.has(c.name)) c.owner = ''; // 对码表仅有睿择编码（B 列）为空的行：删除负责人
         if (!c.owner) c.owner = '';
+        var pfC = payFieldsFor(c.name);
+        c.docType = pfC.docType;
+        c.payDurationDays = pfC.payDurationDays;
         return c;
       });
     } else {
@@ -778,12 +851,15 @@
         var amount = se2 ? round2(se2.amount / 10000.0) : null;
         if (!se2) { arrival = null; variety = null; amount = null; }
         var positions = inferPositions(nm, se2);
+        var payF = payFieldsFor(nm);
         suppliers.push({
           id: 'kb_s_' + (sni + 1 < 10 ? '0' : '') + (sni + 1),
           name: nm,
           owner: ownerOfSupplier(nm),
           arrivalDays: arrival !== null ? round1(arrival) : null,
           paymentDays: pdays,
+          docType: payF.docType,
+          payDurationDays: payF.payDurationDays,
           settlement: settlement,
           varietyCount: variety,
           amount: amount,
@@ -1361,6 +1437,13 @@
       sup_withArrival: suppliers.filter(function (s) { return s.arrivalDays !== null && s.arrivalDays !== undefined; }).length,
       sup_withOwner: suppliers.filter(function (s) { return !!s.owner; }).length,
       ownerSkippedRows: ownerSkippedRows,
+      sup_withDocType: suppliers.filter(function (s) { return !!s.docType; }).length,
+      sup_withPayDuration: suppliers.filter(function (s) { return s.payDurationDays !== null && s.payDurationDays !== undefined; }).length,
+      sup_docType: (function () { var o = {}; suppliers.forEach(function (s) { if (s.docType) o[s.docType] = (o[s.docType] || 0) + 1; }); return o; })(),
+      pay_duration_rows: payInfo.rows,
+      pay_duration_paidRows: payInfo.paidRows,
+      pay_duration_matched: payInfo.matched,
+      pay_duration_unmatched: payInfo.unmatched,
       sup_withSettlement: suppliers.filter(function (s) { return !!s.settlement; }).length,
       sup_withContract: suppliers.filter(function (s) { return s.paymentBasis === 'contract'; }).length,
       sup_contractFile: suppliers.filter(function (s) { return !!s.contractFile; }).length,
@@ -1422,6 +1505,9 @@
       suppliersCarried: carriedSuppliers,
       ownerSheet: ownerSheetName || '',
       ownerSkippedRows: ownerSkippedRows,
+      paymentSheet: payInfo.sheet || '',
+      paymentSource: payInfo.sheet ? (opts.fileName || '') : '',
+      paymentRows: payInfo.rows,
       sellingCols: { sales7: '安全库存(近7天销量)', sales30: '安全库存(近30天销量)' },
       salesChannel: '汇总（= 仓库 + 门店，每个门店的销量汇总）',
       purchaseRange: (pRange && pRange[0]) ? pRange.join(' ~ ') : '',
