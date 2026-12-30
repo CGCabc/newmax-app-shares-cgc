@@ -19,9 +19,61 @@
     '遵义定惠大药房有限公司'
   ];
   var TARGET_DAYS = 30;
-  var TURN_VERSION = 5;
+  var TURN_VERSION = 8;
   var CIRCULATION_KEYWORDS = ['九州通', '英特', '华东医药', '阿里健康', '华润', '国药控股', '国药集团', '国药股份', '上药', '上海医药', '重药', '广州医药', '创美药业'];
   var PAYMENT_DAYS_BY_SETTLEMENT = { '预付款': 0, '货到付款': 0, '月结': 30, '账期30天': 30, '电汇承兑 60天': 60 };
+  // 金额口径（新表格新增列）：期初库存金额 / 期末库存金额 / 周期销售金额 / 销售周期天数（别名按表头归一化匹配）
+  var AMT_ALIASES = {
+    b: ['期初库存金额', '起初库存金额', '期初金额', '期初库存额', '期初库存(金额)', '期初库存金额(元)', '期初金额(元)'],
+    e: ['期末库存金额', '期末金额', '期末库存额', '期末库存(金额)', '期末库存金额(元)', '期末金额(元)'],
+    s: ['周期销售金额', '周期销售额', '周期销售(金额)', '周期销售金额(元)', '销售金额', '销售额', '销售额(元)'],
+    c: ['销售周期天数', '销售周期(天)', '周期销售天数', '销售周期', '统计周期天数', '周期天数']
+  };
+  function normHeader(h) {
+    return String(h === null || h === undefined ? '' : h).replace(/\s+/g, '').replace(/（/g, '(').replace(/）/g, ')');
+  }
+  function findAmtCols(hdrRow) {
+    var normed = [], i, j;
+    for (i = 0; i < hdrRow.length; i++) normed.push(normHeader(hdrRow[i]));
+    var found = {};
+    Object.keys(AMT_ALIASES).forEach(function (key) {
+      var names = AMT_ALIASES[key];
+      for (j = 0; j < names.length; j++) {
+        var idx = normed.indexOf(normHeader(names[j]));
+        if (idx >= 0) { found[key] = idx; break; }
+      }
+    });
+    return found;
+  }
+  function newAmtBucket() { return { b: 0, e: 0, s: 0, cs: {} }; }
+  function addAmtBucket(bucket, vals) {
+    if (vals.b !== null) bucket.b += vals.b;
+    if (vals.e !== null) bucket.e += vals.e;
+    if (vals.s !== null) bucket.s += vals.s;
+    if (vals.c !== null && vals.c > 0) {
+      var k = Math.round(vals.c);
+      bucket.cs[k] = (bucket.cs[k] || 0) + 1;
+    }
+  }
+  function amtFromTable(bucket) {
+    if (!bucket) return null;
+    var b = bucket.b, e = bucket.e, s = bucket.s;
+    if (b <= 0 && e <= 0 && s <= 0) return null;
+    if (b <= 0) b = e;
+    if (e <= 0) e = b;
+    var c = 30, best = 0;
+    Object.keys(bucket.cs).forEach(function (k) {
+      var n = bucket.cs[k], cv = parseInt(k, 10);
+      if (n > best || (n === best && cv > c)) { best = n; c = cv; }
+    });
+    if (!(c > 0)) c = 30;
+    return { b: round2(b), e: round2(e), s: round2(s), c: Math.round(c) };
+  }
+  function amtFromCost(stock, sales30, price) {
+    if (!(price > 0)) return null;
+    var end = round2(stock * price);
+    return { b: end, e: end, s: round2(sales30 * price), c: 30 };
+  }
 
   // ---------------- 基础工具 ----------------
   function num(v) {
@@ -425,8 +477,9 @@
   }
 
   function neededSheet(name) {
-    if (name === '采购 入库日期' || name === '日销售数据' || name === '摇钱树库存' || name === '供应商情况') return true;
+    if (name === '采购 入库日期' || name === '日销售数据' || name === '日销售备货报表' || name === '摇钱树库存' || name === '供应商情况') return true;
     if (name.indexOf('中宝库存') === 0) return true;
+    if (name.indexOf('对码') >= 0 || name === '门店摇钱树对照关系') return true;
     return false;
   }
 
@@ -489,12 +542,10 @@
       return out;
     }
 
-    // ---------- 1. 采购 入库日期 ----------
-    var buyRows = needSheet('采购 入库日期');
-    var hdr = headerRow(buyRows, '采购 入库日期', ['供货单位', '业务类别', '单据状态', '生产厂家', '采购订单日期', '制单日期', '商品编码', '品名', '含税金额', '采购单号']);
-    function ci(name) { return hdr.indexOf(name); }
-    var cSup = ci('供货单位'), cCat = ci('业务类别'), cStatus = ci('单据状态'), cFac = ci('生产厂家'), cOrder = ci('采购订单日期'), cMake = ci('制单日期'), cCode = ci('商品编码'), cName = ci('品名'), cAmount = ci('含税金额'), cDoc = ci('采购单号');
-
+    // ---------- 1. 采购 入库日期（妙答原始数据等未含该表时沿用当前供应商档案） ----------
+    var buySheetName = sheets['采购 入库日期'] ? '采购 入库日期' : null;
+    var supInfoSheetName = sheets['供应商情况'] ? '供应商情况' : null;
+    var carriedSuppliers = !buySheetName && !supInfoSheetName;
     var sup = new Map();
     function supEntry(name) {
       if (!sup.has(name)) sup.set(name, { arrival: [], amount: 0, varieties: new Set(), fac_self: 0, fac_total: 0, docs: new Set() });
@@ -502,35 +553,49 @@
     }
     var prodArrival = new Map();
     var nameArrivalRaw = new Map();
+    var prodPrice = new Map();   // 商品编码 -> { t: 最近制单日期毫秒, price: 含税单价 }（成本价折算备用）
     var purchaseDates = [];
-    var buy = rowsFrom(buyRows);
-    for (var bi = 0; bi < buy.length; bi++) {
-      var r = buy[bi];
-      var sName = str(r[cSup]).trim();
-      if (!sName) continue;
-      var se = supEntry(sName);
-      var cat = str(r[cCat]).trim();
-      var status = str(r[cStatus]).trim();
-      var fac = str(r[cFac]);
-      se.fac_total += 1;
-      if (sName && fac && (fac.indexOf(sName) >= 0 || sName.indexOf(fac) >= 0)) se.fac_self += 1;
-      var o = parseDt(r[cOrder]);
-      var mk = parseDt(r[cMake]);
-      if (mk) purchaseDates.push(mk);
-      if (cat === '购进' && status === '正式') {
-        se.amount += num(r[cAmount]);
-        se.varieties.add(str(r[cCode]).trim());
-        se.docs.add(str(r[cDoc]).trim());
-        if (o && mk) {
-          var days = (mk.getTime() - o.getTime()) / 86400000;
-          if (days >= 0) {
-            se.arrival.push(days);
-            var code0 = str(r[cCode]).trim();
-            if (!prodArrival.has(code0)) prodArrival.set(code0, []);
-            prodArrival.get(code0).push(days);
-            var nk = norm(r[cName]);
-            if (!nameArrivalRaw.has(nk)) nameArrivalRaw.set(nk, []);
-            nameArrivalRaw.get(nk).push(days);
+    if (buySheetName) {
+      var buyRows = sheets[buySheetName];
+      var hdr = headerRow(buyRows, buySheetName, ['供货单位', '业务类别', '单据状态', '生产厂家', '采购订单日期', '制单日期', '商品编码', '品名', '含税金额', '采购单号']);
+      var ci = function (name) { return hdr.indexOf(name); };
+      var cSup = ci('供货单位'), cCat = ci('业务类别'), cStatus = ci('单据状态'), cFac = ci('生产厂家'), cOrder = ci('采购订单日期'), cMake = ci('制单日期'), cCode = ci('商品编码'), cName = ci('品名'), cAmount = ci('含税金额'), cDoc = ci('采购单号'), cPriceCol = ci('含税单价');
+      var buy = rowsFrom(buyRows);
+      for (var bi = 0; bi < buy.length; bi++) {
+        var r = buy[bi];
+        var sName = str(r[cSup]).trim();
+        if (!sName) continue;
+        var se = supEntry(sName);
+        var cat = str(r[cCat]).trim();
+        var status = str(r[cStatus]).trim();
+        var fac = str(r[cFac]);
+        se.fac_total += 1;
+        if (sName && fac && (fac.indexOf(sName) >= 0 || sName.indexOf(fac) >= 0)) se.fac_self += 1;
+        var o = parseDt(r[cOrder]);
+        var mk = parseDt(r[cMake]);
+        if (mk) purchaseDates.push(mk);
+        if (cat === '购进' && status === '正式') {
+          se.amount += num(r[cAmount]);
+          var codeP = str(r[cCode]).trim();
+          se.varieties.add(codeP);
+          se.docs.add(str(r[cDoc]).trim());
+          var priceP = cPriceCol >= 0 ? num(r[cPriceCol]) : 0;
+          if (codeP && priceP > 0) {
+            var tp = mk ? mk.getTime() : (o ? o.getTime() : 0);
+            var curP = prodPrice.get(codeP);
+            if (!curP || tp >= curP.t) prodPrice.set(codeP, { t: tp, price: priceP });
+          }
+          if (o && mk) {
+            var days = (mk.getTime() - o.getTime()) / 86400000;
+            if (days >= 0) {
+              se.arrival.push(days);
+              var code0 = str(r[cCode]).trim();
+              if (!prodArrival.has(code0)) prodArrival.set(code0, []);
+              prodArrival.get(code0).push(days);
+              var nk = norm(r[cName]);
+              if (!nameArrivalRaw.has(nk)) nameArrivalRaw.set(nk, []);
+              nameArrivalRaw.get(nk).push(days);
+            }
           }
         }
       }
@@ -542,15 +607,89 @@
     }
     var codeArrival = avgMap(prodArrival);
     var nameArrival = avgMap(nameArrivalRaw);
+    var prodPriceMap = new Map();
+    prodPrice.forEach(function (v, k) { prodPriceMap.set(k, v.price); });
 
     // ---------- 2. 供应商情况 ----------
-    var supInfoRows = rowsFrom(needSheet('供应商情况'));
     var settle = new Map();
-    for (var si = 0; si < supInfoRows.length; si++) {
-      var sr = supInfoRows[si];
-      var sname2 = str(sr[1]).trim();
-      if (!sname2) continue;
-      settle.set(sname2, { settlement: str(sr[2]).trim(), cls: str(sr[3]).trim() });
+    if (supInfoSheetName) {
+      var supInfoRows = rowsFrom(sheets[supInfoSheetName]);
+      for (var si = 0; si < supInfoRows.length; si++) {
+        var sr = supInfoRows[si];
+        var sname2 = str(sr[1]).trim();
+        if (!sname2) continue;
+        settle.set(sname2, { settlement: str(sr[2]).trim(), cls: str(sr[3]).trim() });
+      }
+    }
+
+    // ---------- 2b. 对码表（负责人）：供货单位 / 睿择·中宝·乐药编码 -> 采购负责人 ----------
+    var ownerSheetName = null;
+    (function () {
+      var names = wb.sheetNames || Object.keys(sheets);
+      for (var oi = 0; oi < names.length; oi++) {
+        var onm = String(names[oi]);
+        if (onm === '对码关系' || onm.indexOf('对码') >= 0) { ownerSheetName = onm; break; }
+      }
+    })();
+    var supOwnerCounts = new Map();   // 供货单位 -> Map(负责人 -> 行数)
+    var ruiOwner = new Map();
+    var zbOwner = new Map();
+    var lyOwner = new Map();
+    var ownerSkippedRows = 0;         // 对码表中睿择编码（B 列）为空、负责人已忽略的行数
+    var skippedOwnerSups = new Set(); // 因睿择编码（B 列）为空被忽略的供货单位（沿用供应商档案时清空其旧负责人）
+    if (ownerSheetName && sheets[ownerSheetName]) {
+      var owRows = sheets[ownerSheetName];
+      var owHdr = trimRow(owRows[0] || []);
+      var cOwSup = owHdr.indexOf('供货单位'), cOwRui = owHdr.indexOf('睿择编码'), cOwZb = owHdr.indexOf('中宝编码'), cOwLy = owHdr.indexOf('乐药编码'), cOwOwner = owHdr.indexOf('采购负责人');
+      if (cOwOwner >= 0) {
+        for (var oi2 = 1; oi2 < owRows.length; oi2++) {
+          var owr = owRows[oi2];
+          if (!owr) continue;
+          var owOwner = str(owr[cOwOwner]).trim();
+          if (!owOwner) continue;
+          // B 列（首个「睿择编码」）为空的行：负责人无效，整行不参与供应商负责人统计，也不建立编码映射
+          var owRui = cOwRui >= 0 ? str(owr[cOwRui]).trim() : '';
+          if (cOwRui >= 0 && !owRui) {
+            ownerSkippedRows++;
+            if (cOwSup >= 0) {
+              var skSup = str(owr[cOwSup]).trim();
+              if (skSup) skippedOwnerSups.add(skSup);
+            }
+            continue;
+          }
+          if (cOwSup >= 0) {
+            var owSup = str(owr[cOwSup]).trim();
+            if (owSup) {
+              if (!supOwnerCounts.has(owSup)) supOwnerCounts.set(owSup, new Map());
+              var sc = supOwnerCounts.get(owSup);
+              sc.set(owOwner, (sc.get(owOwner) || 0) + 1);
+            }
+          }
+          if (owRui && !ruiOwner.has(owRui)) ruiOwner.set(owRui, owOwner);
+          if (cOwZb >= 0) {
+            var owZb = str(owr[cOwZb]).trim();
+            if (owZb && !zbOwner.has(owZb)) zbOwner.set(owZb, owOwner);
+          }
+          if (cOwLy >= 0) {
+            var owLy = str(owr[cOwLy]).trim();
+            if (/^SP\d+$/.test(owLy) && !lyOwner.has(owLy)) lyOwner.set(owLy, owOwner);
+          }
+        }
+      }
+    }
+    function ownerOfSupplier(name) {
+      var m = supOwnerCounts.get(name);
+      if (!m || !m.size) return '';
+      var arr = [];
+      m.forEach(function (cnt, o) { arr.push([o, cnt]); });
+      arr.sort(function (a, b) { return b[1] - a[1]; }); // 次数相同保持对码表出现顺序（现代 JS 排序稳定）
+      return arr.map(function (x) { return x[0]; }).join('、');
+    }
+    function itemOwner(rui, zb, ly) {
+      if (rui && ruiOwner.has(rui)) return ruiOwner.get(rui);
+      if (zb && zbOwner.has(zb)) return zbOwner.get(zb);
+      if (ly && lyOwner.has(ly)) return lyOwner.get(ly);
+      return '';
     }
 
     // 供应商主档 = 采购表 ∪ 供应商情况表（按名称去重），按购进金额从高到低排序（无购进的排最后）
@@ -588,67 +727,86 @@
     var contracts = opts.contracts || null; // { 供应商名: { settlement, paymentDays, contract, files } }
     var contractsMeta = opts.contractsMeta || {};
     var suppliers = [];
-    for (var sni = 0; sni < supNames.length; sni++) {
-      var nm = supNames[sni];
-      var se2 = sup.has(nm) ? sup.get(nm) : null;
-      var st2 = settle.get(nm) || null;
-      var sheetSettlement = st2 ? st2.settlement : '';
-      var settlement = sheetSettlement;
-      var pdays = paymentDays(sheetSettlement);
-      var contractTerms = '';
-      var contractFile = '';
-      var basis = 'estimate';
-      var noteParts = [];
-      var term = contracts ? contracts[nm] : null;
-      if (term) {
-        settlement = (term.settlement || sheetSettlement || '').trim();
-        var cdays = term.paymentDays;
-        if (cdays !== null && cdays !== undefined) {
-          var cf = Number(cdays);
-          pdays = cf !== Math.floor(cf) ? round1(cf) : Math.floor(cf);
-          basis = 'contract';
-        } else {
-          pdays = paymentDays(sheetSettlement);
-          basis = 'estimate';
-        }
-        contractTerms = str(term.contract).trim();
-        contractFile = (term.files || []).join('；');
-        if (basis === 'contract') noteParts.push('合同：' + shortContractLabel(term.files || []));
-        else noteParts.push('合同未明确账期，付款周期沿用估算');
-      } else {
-        if (settlement) noteParts.push('无对应上游合同，按结算方式估算');
-        else noteParts.push('无对应上游合同；情况表未收录结算方式');
-      }
-      var arrival = (se2 && se2.arrival.length) ? se2.arrival.reduce(function (a, b) { return a + b; }, 0) / se2.arrival.length : null;
-      var variety = se2 ? se2.varieties.size : null;
-      var amount = se2 ? round2(se2.amount / 10000.0) : null;
-      if (!se2) { arrival = null; variety = null; amount = null; }
-      var positions = inferPositions(nm, se2);
-      suppliers.push({
-        id: 'kb_s_' + (sni + 1 < 10 ? '0' : '') + (sni + 1),
-        name: nm,
-        arrivalDays: arrival !== null ? round1(arrival) : null,
-        paymentDays: pdays,
-        settlement: settlement,
-        varietyCount: variety,
-        amount: amount,
-        positions: positions,
-        note: noteParts.join('；').slice(0, 80),
-        contractTerms: contractTerms,
-        contractFile: contractFile,
-        paymentBasis: basis
+    if (carriedSuppliers) {
+      // 表格未含「采购 入库日期」「供应商情况」（如《妙答原始数据.xlsx》）：沿用当前供应商档案，仅按对码表更新负责人
+      var existingSup = Array.isArray(opts.existingSuppliers) ? opts.existingSuppliers : [];
+      suppliers = existingSup.map(function (x, xi) {
+        var c = {};
+        Object.keys(x || {}).forEach(function (k) { c[k] = x[k]; });
+        if (Array.isArray(c.positions)) c.positions = c.positions.slice();
+        if (c.id == null) c.id = 'kb_s_' + (xi + 1 < 10 ? '0' : '') + (xi + 1);
+        var ow = ownerOfSupplier(c.name);
+        if (ow) c.owner = ow;
+        else if (skippedOwnerSups.has(c.name)) c.owner = ''; // 对码表仅有睿择编码（B 列）为空的行：删除负责人
+        if (!c.owner) c.owner = '';
+        return c;
       });
+    } else {
+      for (var sni = 0; sni < supNames.length; sni++) {
+        var nm = supNames[sni];
+        var se2 = sup.has(nm) ? sup.get(nm) : null;
+        var st2 = settle.get(nm) || null;
+        var sheetSettlement = st2 ? st2.settlement : '';
+        var settlement = sheetSettlement;
+        var pdays = paymentDays(sheetSettlement);
+        var contractTerms = '';
+        var contractFile = '';
+        var basis = 'estimate';
+        var noteParts = [];
+        var term = contracts ? contracts[nm] : null;
+        if (term) {
+          settlement = (term.settlement || sheetSettlement || '').trim();
+          var cdays = term.paymentDays;
+          if (cdays !== null && cdays !== undefined) {
+            var cf = Number(cdays);
+            pdays = cf !== Math.floor(cf) ? round1(cf) : Math.floor(cf);
+            basis = 'contract';
+          } else {
+            pdays = paymentDays(sheetSettlement);
+            basis = 'estimate';
+          }
+          contractTerms = str(term.contract).trim();
+          contractFile = (term.files || []).join('；');
+          if (basis === 'contract') noteParts.push('合同：' + shortContractLabel(term.files || []));
+          else noteParts.push('合同未明确账期，付款周期沿用估算');
+        } else {
+          if (settlement) noteParts.push('无对应上游合同，按结算方式估算');
+          else noteParts.push('无对应上游合同；情况表未收录结算方式');
+        }
+        var arrival = (se2 && se2.arrival.length) ? se2.arrival.reduce(function (a, b) { return a + b; }, 0) / se2.arrival.length : null;
+        var variety = se2 ? se2.varieties.size : null;
+        var amount = se2 ? round2(se2.amount / 10000.0) : null;
+        if (!se2) { arrival = null; variety = null; amount = null; }
+        var positions = inferPositions(nm, se2);
+        suppliers.push({
+          id: 'kb_s_' + (sni + 1 < 10 ? '0' : '') + (sni + 1),
+          name: nm,
+          owner: ownerOfSupplier(nm),
+          arrivalDays: arrival !== null ? round1(arrival) : null,
+          paymentDays: pdays,
+          settlement: settlement,
+          varietyCount: variety,
+          amount: amount,
+          positions: positions,
+          note: noteParts.join('；').slice(0, 80),
+          contractTerms: contractTerms,
+          contractFile: contractFile,
+          paymentBasis: basis
+        });
+      }
     }
 
-    // ---------- 3. 日销售数据（门店 = 10 家药房） ----------
-    var dsRows = needSheet('日销售数据');
-    var hdr2 = headerRow(dsRows, '日销售数据', ['门店名称', '发货渠道', '中宝编码', '睿择编码', '乐药编码', '商品名称', '通用名', '药品规格', '厂家', '安全库存(近7天销量)', '安全库存(近30天销量)', '库存（仓库/门店剩余可用库存）']);
+    // ---------- 3. 日销售数据（看板数据.xlsx）/ 日销售备货报表（妙答原始数据.xlsx）（门店 = 10 家药房） ----------
+    var dsSheetName = sheets['日销售数据'] ? '日销售数据' : (sheets['日销售备货报表'] ? '日销售备货报表' : null);
+    if (!dsSheetName) throw new Error('表格缺少工作表「日销售数据」（或「日销售备货报表」）（需要与《看板数据.xlsx》或《妙答原始数据.xlsx》相同的工作表结构）');
+    var dsRows = sheets[dsSheetName];
+    var hdr2 = headerRow(dsRows, dsSheetName, ['门店名称', '发货渠道', '中宝编码', '睿择编码', '乐药编码', '商品名称', '通用名', '药品规格', '厂家', '安全库存(近7天销量)', '安全库存(近30天销量)', '库存（仓库/门店剩余可用库存）']);
     function ci2(name) { return hdr2.indexOf(name); }
     var dateCols = [];
     for (var hc = 0; hc < hdr2.length; hc++) {
       if (/^\d{4}-\d{2}-\d{2}$/.test(String(hdr2[hc]))) dateCols.push(hc);
     }
-    if (!dateCols.length) throw new Error('工作表「日销售数据」缺少日期列（表头形如 2026-12-01）');
+    if (!dateCols.length) throw new Error('工作表「' + dsSheetName + '」缺少日期列（表头形如 2026-12-01）');
     var d7 = dateCols.slice(-7);
     var salesRange = [String(hdr2[dateCols[0]]), String(hdr2[dateCols[dateCols.length - 1]])];
     var sales7Range = [String(hdr2[d7[0]]), String(hdr2[d7[d7.length - 1]])];
@@ -657,6 +815,23 @@
     var colS7 = ci2('安全库存(近7天销量)'), colS30 = ci2('安全库存(近30天销量)');
     var colStock = ci2('库存（仓库/门店剩余可用库存）');
 
+    // 金额列（可选，新表格新增）：期初库存金额 / 期末库存金额 / 周期销售金额 / 销售周期天数
+    var amtCols = findAmtCols(hdr2);
+    var amtMode = (amtCols.b !== undefined || amtCols.e !== undefined || amtCols.s !== undefined);
+    function readRowAmt(row) {
+      if (!amtMode) return null;
+      var vals = { b: null, e: null, s: null, c: null };
+      var any = false;
+      ['b', 'e', 's', 'c'].forEach(function (k) {
+        if (amtCols[k] === undefined) return;
+        var v = row[amtCols[k]];
+        if (v === null || v === undefined || v === '') return;
+        vals[k] = Math.max(0, num(v));
+        any = true;
+      });
+      return any ? vals : null;
+    }
+
     var storeSet = new Set(STORE_NAMES);
     var prod = new Map();
     var zbToRui = new Map();
@@ -664,6 +839,9 @@
     var mdStore = new Map();        // code + '\u0001' + store -> {stock, sales7, sales30, days7:[]}
     var mdTotals = new Map();       // code -> {stock, sales7, sales30}
     var itemDays7 = new Map();      // code -> [7 天逐日销量]
+    var mdAmt = new Map();          // code + '\u0001' + store -> 金额桶（发货渠道 = 汇总）
+    var fbAmt = new Map();          // code + '\u0001' + store -> 金额桶（仓库 + 门店，汇总行缺金额时回退）
+    var itemAmt = new Map();        // code -> 金额桶（10 家药房合计）
     var storeSeen = new Set();
 
     var ds = rowsFrom(dsRows);
@@ -692,9 +870,18 @@
         lyToRui.get(lyCode).add(code);
       }
       var chan = str(dr[cChan]).trim();
-      if (chan !== '门店' && chan !== '汇总') continue;
+      if (chan !== '仓库' && chan !== '门店' && chan !== '汇总') continue;
       var store = str(dr[cStore]).trim();
       if (!storeSet.has(store)) continue;
+      // 金额列：汇总行优先，仓库 + 门店 行作为回退（汇总 = 仓库 + 门店）
+      var valsAmt = readRowAmt(dr);
+      if (valsAmt) {
+        var akey = code + '\u0001' + store;
+        var amap = (chan === '汇总') ? mdAmt : fbAmt;
+        if (!amap.has(akey)) amap.set(akey, newAmtBucket());
+        addAmtBucket(amap.get(akey), valsAmt);
+      }
+      if (chan === '仓库') continue;
       storeSeen.add(store);
       var key = code + '\u0001' + store;
       var mv = mdStore.get(key);
@@ -721,6 +908,18 @@
         mt.sales30 += s30;
       }
     }
+    // 汇总行缺少金额的 门店 × 商品 用 仓库 + 门店 行之和回退；再把门店金额汇总到商品
+    if (amtMode) {
+      fbAmt.forEach(function (v, k) { if (!mdAmt.has(k)) mdAmt.set(k, v); });
+      mdAmt.forEach(function (v, k) {
+        var sep0 = k.indexOf('\u0001');
+        var codeA = k.slice(0, sep0);
+        if (!itemAmt.has(codeA)) itemAmt.set(codeA, newAmtBucket());
+        var it = itemAmt.get(codeA);
+        it.b += v.b; it.e += v.e; it.s += v.s;
+        Object.keys(v.cs).forEach(function (ck) { it.cs[ck] = (it.cs[ck] || 0) + v.cs[ck]; });
+      });
+    }
 
     // ---------- 4. 中宝库存（业务库存） ----------
     var zbSheetName = null;
@@ -732,6 +931,7 @@
     var zbRows = sheets[zbSheetName];
     var hdrZb = headerRow(zbRows, zbSheetName, ['商品编码', '品名规格', '生产企业', '业务库存']);
     var zcIdx = hdrZb.indexOf('商品编码'), zNameIdx = hdrZb.indexOf('品名规格'), zFacIdx = hdrZb.indexOf('生产企业'), zStockIdx = hdrZb.indexOf('业务库存');
+    var zPriceIdx = hdrZb.indexOf('最近进价');
     var zbStock = new Map();
     var zbList = rowsFrom(zbRows);
     for (var zj = 0; zj < zbList.length; zj++) {
@@ -739,7 +939,10 @@
       var zc = str(zr[zcIdx]).trim();
       if (!zc) continue; // 剔除表尾无编码的合计行
       var nmsp = splitZbName(zr[zNameIdx]);
-      zbStock.set(zc, { stock: Math.max(0, num(zr[zStockIdx])), name: nmsp[0], spec: nmsp[1], fac: str(zr[zFacIdx]).trim() });
+      zbStock.set(zc, {
+        stock: Math.max(0, num(zr[zStockIdx])), name: nmsp[0], spec: nmsp[1], fac: str(zr[zFacIdx]).trim(),
+        price: zPriceIdx >= 0 ? Math.max(0, num(zr[zPriceIdx])) : 0
+      });
     }
 
     // ---------- 5. 摇钱树库存（可售库存，并按「门店名称」归属到门店） ----------
@@ -747,10 +950,30 @@
     var hdr3 = headerRow(yqRows, '摇钱树库存', ['乐药编码', '本公司商品编码', '商品名称', '规格', '生产厂家', '合作公司', '可售库存', '近7天销量', '近30天销量']);
     function ci3(name) { var i = hdr3.indexOf(name); return i; }
     var colStore3 = ci3('门店名称');
+    var colYqLast = ci3('上次补货价格');
+    var colYqAmt = ci3('库存金额');
+    var colYqWarehouse = ci3('合作仓');
+    // 妙答格式：摇钱树表无「门店名称」列或门店为空时，用「门店摇钱树对照关系」表按合作仓 -> 门店 归属
+    var yqWhMap = new Map();
+    if (sheets['门店摇钱树对照关系']) {
+      var whRows = sheets['门店摇钱树对照关系'];
+      var whHdr = trimRow(whRows[0] || []);
+      var wChang = whHdr.indexOf('合作仓'), wStore = whHdr.indexOf('门店');
+      if (wChang >= 0 && wStore >= 0) {
+        for (var wi = 1; wi < whRows.length; wi++) {
+          var wr = whRows[wi];
+          if (!wr) continue;
+          var wch = str(wr[wChang]).trim(), wst = str(wr[wStore]).trim();
+          if (wch && wst && !yqWhMap.has(wch)) yqWhMap.set(wch, wst);
+        }
+      }
+    }
     var ys = new Map();
     var yqStoreRows = new Map();   // ly + '\u0001' + store -> 可售库存
     var yqOtherStock = 0;
     var yqStoreSeen = new Set();
+    var yqPriceLy = new Map();     // 乐药编码 -> 成本价（上次补货价格，其次 库存金额 ÷ 可售库存）
+    var yqPriceBen = new Map();    // 本公司商品编码 -> 成本价
     var yqList = rowsFrom(yqRows);
     for (var yi = 0; yi < yqList.length; yi++) {
       var yr = yqList[yi];
@@ -768,7 +991,24 @@
       yd.companies.add(str(yr[ci3('合作公司')]).trim());
       var yben = str(yr[ci3('本公司商品编码')]).trim();
       if (yben && !yd.ben) yd.ben = yben;
+      var yprice = 0;
+      if (colYqLast >= 0) {
+        var lp = num(yr[colYqLast]);
+        if (lp > 0) yprice = lp;
+      }
+      if (!(yprice > 0) && colYqAmt >= 0) {
+        var amtV = num(yr[colYqAmt]);
+        if (amtV > 0 && yst > 0) yprice = amtV / yst;
+      }
+      if (yprice > 0) {
+        if (!yqPriceLy.has(ly)) yqPriceLy.set(ly, yprice);
+        if (yben && !yqPriceBen.has(yben)) yqPriceBen.set(yben, yprice);
+      }
       var ystore = colStore3 >= 0 ? str(yr[colStore3]).trim() : '';
+      if (!storeSet.has(ystore) && colYqWarehouse >= 0) {
+        var ywh = str(yr[colYqWarehouse]).trim();
+        if (ywh && yqWhMap.has(ywh)) ystore = yqWhMap.get(ywh);
+      }
       if (storeSet.has(ystore)) {
         yqStoreSeen.add(ystore);
         if (yst > 0) {
@@ -867,6 +1107,35 @@
       return null;
     }
 
+    // ---------- 成本价（进价）与金额口径周转 ----------
+    function priceFor(zbCode, lyCode, benCode) {
+      if (zbCode) {
+        var zd = zbStock.get(zbCode);
+        if (zd && zd.price > 0) return zd.price;
+        if (prodPriceMap.has(zbCode)) return prodPriceMap.get(zbCode);
+      }
+      if (lyCode && yqPriceLy.has(lyCode)) return yqPriceLy.get(lyCode);
+      if (benCode && yqPriceBen.has(benCode)) return yqPriceBen.get(benCode);
+      return null;
+    }
+    function amtForItem(code, stock, sales30, price) {
+      if (amtMode && code && itemAmt.has(code)) {
+        var a = amtFromTable(itemAmt.get(code));
+        if (a) return a;
+      }
+      return amtFromCost(stock, sales30, price);
+    }
+    function amtForDetail(code, store, stock, sales30, price) {
+      if (amtMode && code) {
+        var bk = mdAmt.get(code + '\u0001' + store);
+        if (bk) {
+          var a = amtFromTable(bk);
+          if (a) return a;
+        }
+      }
+      return amtFromCost(stock, sales30, price);
+    }
+
     // mdByCode: code -> Map(store -> {stock, sales7, sales30, days7})
     var mdByCode = new Map();
     mdStore.forEach(function (v, k) {
@@ -877,7 +1146,7 @@
       m.set(store2, v);
     });
 
-    function storeDetailsFor(code, yqByStore) {
+    function storeDetailsFor(code, yqByStore, price) {
       var out = [];
       var byStore = code ? mdByCode.get(code) : null;
       var yqMap = yqByStore || null;
@@ -899,14 +1168,15 @@
           yqStock: round2(yq),
           sales7: round2(s7),
           sales30: round2(s30),
-          eff7: eff7
+          eff7: eff7,
+          amt: amtForDetail(code, s, total, s30, price)
         });
       }
       return out;
     }
 
     var EMPTY_MD = { stock: 0, sales7: 0, sales30: 0 };
-    function packItem(key, code, src, name, spec, fac, zbVal, yqVal, md, details, arr, eff7) {
+    function packItem(key, code, src, name, spec, fac, zbVal, yqVal, md, details, arr, eff7, amt, owner) {
       return {
         id: 'kb_t_' + key,
         code: code,
@@ -914,6 +1184,7 @@
         name: str(name).slice(0, 60),
         spec: str(spec).slice(0, 50),
         fac: str(fac).slice(0, 40),
+        owner: owner || '',
         eff7: eff7 || 0,
         channels: {
           zhongbao: { stock: round2(zbVal) },
@@ -921,7 +1192,8 @@
           store: { stock: round2(md.stock), sales7: round2(md.sales7), sales30: round2(md.sales30) }
         },
         storeDetails: details,
-        arrivalDays: arr
+        arrivalDays: arr,
+        amt: amt || null
       };
     }
 
@@ -936,7 +1208,11 @@
       var days = itemDays7.get(c) || [];
       var eff7 = 0;
       for (var k = 0; k < days.length; k++) if (days[k] > 0) eff7++;
-      turnItems.push(packItem(c, c, 'rz', p.name, p.spec, p.fac, zbVal, yqVal, md, storeDetailsFor(c, yqRuiStore.get(c)), arr, eff7));
+      var price = priceFor(p.zb, p.ly, p.zb);
+      var total = zbVal + yqVal + md.stock;
+      var amt = amtForItem(c, total, md.sales30, price);
+      var owner = itemOwner(c, p.zb, p.ly);
+      turnItems.push(packItem(c, c, 'rz', p.name, p.spec, p.fac, zbVal, yqVal, md, storeDetailsFor(c, yqRuiStore.get(c), price), arr, eff7, amt, owner));
     });
     // B. 未匹配日销售的中宝库存商品（可合并摇钱树按本公司商品编码匹配的库存）
     zbStandalone.forEach(function (zbVal, zc) {
@@ -944,12 +1220,18 @@
       if (zbVal <= 0 && yqVal <= 0) return;
       var d = zbStock.get(zc);
       var arr = arrivalFor(zc, d.name, d.spec);
-      turnItems.push(packItem('zb_' + zc, zc, 'zb', d.name, d.spec, d.fac, zbVal, yqVal, EMPTY_MD, storeDetailsFor(null, yqZbStore.get(zc)), arr, 0));
+      var price = priceFor(zc, null, zc);
+      var amt = amtForItem(zc, zbVal + yqVal, 0, price);
+      var owner = itemOwner(null, zc, null);
+      turnItems.push(packItem('zb_' + zc, zc, 'zb', d.name, d.spec, d.fac, zbVal, yqVal, EMPTY_MD, storeDetailsFor(null, yqZbStore.get(zc), price), arr, 0, amt, owner));
     });
     // C. 未匹配日销售与中宝的摇钱树品种（可售库存 > 0 才保留）
     yqStandalone.forEach(function (d, ly) {
       var arr = arrivalFor(null, d.name, d.spec);
-      turnItems.push(packItem('yq_' + ly, ly, 'yq', d.name, d.spec, d.fac, 0, d.stock, EMPTY_MD, storeDetailsFor(null, yqStandaloneStore.get(ly)), arr, 0));
+      var price = priceFor(null, ly, d.ben);
+      var amt = amtFromCost(d.stock, 0, price);
+      var owner = lyOwner.get(ly) || (d.ben && zbOwner.get(d.ben)) || '';
+      turnItems.push(packItem('yq_' + ly, ly, 'yq', d.name, d.spec, d.fac, 0, d.stock, EMPTY_MD, storeDetailsFor(null, yqStandaloneStore.get(ly), price), arr, 0, amt, owner));
     });
 
     function totalStockOf(t) {
@@ -999,11 +1281,31 @@
       if (s30v > 0) sug30n += 1;
     }
 
+    // 金额口径汇总（周转天数 =（期初 + 期末）÷ 2 ÷ 周期销售金额 × 销售周期天数；合计按销售金额日均加权）
+    function amtDaily(a) { return (a && a.s > 0 && a.c > 0) ? a.s / a.c : 0; }
+    function amtAvg(a) { return a ? (a.b + a.e) / 2.0 : 0; }
+    var hasTableAmt = amtMode && itemAmt.size > 0;
+    if (hasTableAmt) {
+      var tableHit = false;
+      itemAmt.forEach(function (b) { if (amtFromTable(b)) tableHit = true; });
+      hasTableAmt = tableHit;
+    }
+    var amtItems = turnItems.filter(function (t) { return !!t.amt; });
+    var turnInvB = 0, turnInvE = 0, turnAvgAmt = 0, turnSalesAmt = 0, turnDailySalesAmt = 0;
+    amtItems.forEach(function (t) {
+      turnInvB += t.amt.b; turnInvE += t.amt.e;
+      turnAvgAmt += amtAvg(t.amt);
+      turnSalesAmt += t.amt.s;
+      turnDailySalesAmt += amtDaily(t.amt);
+    });
+    var turnDaysAmt = turnDailySalesAmt > 0 ? round1(turnAvgAmt / turnDailySalesAmt) : null;
+
     var storeStats = [];
     var detailStockSum = 0, detailYqSum = 0;
     for (var sti = 0; sti < STORE_NAMES.length; sti++) {
       var sName3 = STORE_NAMES[sti];
       var stStock = 0, stYq = 0, stS7 = 0, stS30 = 0, stDaily7 = 0, skus = 0;
+      var stAvgAmt = 0, stSalesAmt = 0, stDailySalesAmt = 0, stAmtN = 0;
       for (var tj = 0; tj < turnItems.length; tj++) {
         var dets = turnItems[tj].storeDetails;
         for (var dk = 0; dk < dets.length; dk++) {
@@ -1016,6 +1318,12 @@
           stS7 += dd.sales7;
           stS30 += dd.sales30;
           if (dd.sales7 > 0) stDaily7 += dd.sales7 / effDays(dd.eff7);
+          if (dd.amt) {
+            stAmtN += 1;
+            stAvgAmt += amtAvg(dd.amt);
+            stSalesAmt += dd.amt.s;
+            stDailySalesAmt += amtDaily(dd.amt);
+          }
           detailStockSum += dd.stock;
           detailYqSum += dd.yqStock || 0;
         }
@@ -1028,8 +1336,10 @@
         sales7: round2(stS7),
         sales30: round2(stS30),
         daily7: round2(stDaily7),
-        days7: stDaily7 > 0 ? round1(stStock / stDaily7) : null,
-        days30: stS30 > 0 ? round1(stStock / stS30 * 30) : null
+        avgAmt: round2(stAvgAmt),
+        salesAmt: round2(stSalesAmt),
+        withAmt: stAmtN,
+        days: stDailySalesAmt > 0 ? round1(stAvgAmt / stDailySalesAmt) : null
       });
     }
 
@@ -1049,6 +1359,8 @@
     var summary = {
       suppliers: suppliers.length,
       sup_withArrival: suppliers.filter(function (s) { return s.arrivalDays !== null && s.arrivalDays !== undefined; }).length,
+      sup_withOwner: suppliers.filter(function (s) { return !!s.owner; }).length,
+      ownerSkippedRows: ownerSkippedRows,
       sup_withSettlement: suppliers.filter(function (s) { return !!s.settlement; }).length,
       sup_withContract: suppliers.filter(function (s) { return s.paymentBasis === 'contract'; }).length,
       sup_contractFile: suppliers.filter(function (s) { return !!s.contractFile; }).length,
@@ -1058,6 +1370,7 @@
       turn_withYqs: turnItems.filter(function (x) { return x.channels.yaoqianshu.stock > 0; }).length,
       turn_withStore: turnItems.filter(function (x) { return x.channels.store.stock > 0 || x.channels.store.sales30 > 0; }).length,
       turn_withArrival: turnItems.filter(function (x) { return x.arrivalDays !== null && x.arrivalDays !== undefined; }).length,
+      turn_withOwner: turnItems.filter(function (x) { return !!x.owner; }).length,
       turn_srcRz: turnItems.filter(function (x) { return x.src === 'rz'; }).length,
       turn_srcZb: turnItems.filter(function (x) { return x.src === 'zb'; }).length,
       turn_srcYq: turnItems.filter(function (x) { return x.src === 'yq'; }).length,
@@ -1069,8 +1382,14 @@
       turn_sales30: round2(turnS30),
       turn_daily7: round2(turnDaily7),
       turn_eff7Items: turnItems.filter(function (x) { return (x.eff7 || 0) > 0; }).length,
-      turn_days7: turnDaily7 > 0 ? round1((turnZb + turnYq + turnMd) / turnDaily7) : null,
-      turn_days30: turnS30 > 0 ? round1((turnZb + turnYq + turnMd) / turnS30 * 30) : null,
+      turn_withAmt: amtItems.length,
+      turn_amtSource: hasTableAmt ? 'table' : 'cost',
+      turn_invBegin: round2(turnInvB),
+      turn_invEnd: round2(turnInvE),
+      turn_avgAmt: round2(turnAvgAmt),
+      turn_salesAmt: round2(turnSalesAmt),
+      turn_dailySalesAmt: round2(turnDailySalesAmt),
+      turn_daysAmt: turnDaysAmt,
       turn_targetDays: TARGET_DAYS,
       turn_suggest7: sug7,
       turn_suggest30: sug30,
@@ -1098,14 +1417,24 @@
       source: opts.fileName || '看板数据.xlsx',
       generatedAt: ymd(now),
       importedAt: now.toISOString(),
-      sheets: ['采购 入库日期', '日销售数据', '摇钱树库存', '供应商情况', zbSheetName],
+      sheets: (wb.sheetNames || Object.keys(sheets)).filter(function (n) { return !!sheets[n]; }),
       excelSheets: wb.sheetNames || [],
+      suppliersCarried: carriedSuppliers,
+      ownerSheet: ownerSheetName || '',
+      ownerSkippedRows: ownerSkippedRows,
       sellingCols: { sales7: '安全库存(近7天销量)', sales30: '安全库存(近30天销量)' },
       salesChannel: '汇总（= 仓库 + 门店，每个门店的销量汇总）',
-      purchaseRange: pRange.join(' ~ '),
+      purchaseRange: (pRange && pRange[0]) ? pRange.join(' ~ ') : '',
       salesRange: salesRange.join(' ~ '),
       sales7Range: sales7Range.join(' ~ '),
       turnVersion: TURN_VERSION,
+      amountSource: hasTableAmt ? 'table' : 'cost',
+      amountCols: {
+        b: amtCols.b !== undefined ? String(hdr2[amtCols.b]) : '',
+        e: amtCols.e !== undefined ? String(hdr2[amtCols.e]) : '',
+        s: amtCols.s !== undefined ? String(hdr2[amtCols.s]) : '',
+        c: amtCols.c !== undefined ? String(hdr2[amtCols.c]) : ''
+      },
       targetDays: TARGET_DAYS,
       stores: STORE_NAMES.slice(),
       summary: summary,

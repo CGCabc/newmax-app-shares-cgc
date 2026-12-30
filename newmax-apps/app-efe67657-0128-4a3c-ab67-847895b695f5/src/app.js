@@ -41,9 +41,8 @@
   var TURN_SORTS = [
     { key: 'sales30', name: '30天销量从高到低' },
     { key: 'sales7', name: '7天销量从高到低' },
-    { key: 'days30Asc', name: '30天周转从快到慢' },
-    { key: 'days30Desc', name: '30天周转从慢到快' },
-    { key: 'days7Asc', name: '7天周转从快到慢' },
+    { key: 'turnAsc', name: '周转天数从快到慢' },
+    { key: 'turnDesc', name: '周转天数从慢到快' },
     { key: 'stockDesc', name: '总库存从高到低' },
     { key: 'sug30Desc', name: '补货建议（30天）从高到低' },
     { key: 'sug7Desc', name: '补货建议（7天）从高到低' },
@@ -53,7 +52,250 @@
   function defaultTurnUi() {
     var seed = kanbanSeed();
     var target = (seed && seed.meta && typeof seed.meta.targetDays === 'number' && seed.meta.targetDays > 0) ? seed.meta.targetDays : TURN_DEFAULT_TARGET;
-    return { q: '', sub: 'items', store: 'all', sort: 'sales30', page: 1, targetDays: target, formOpen: false, editingId: null };
+    return {
+      q: '', sub: 'items', store: 'all', sort: 'sales30', page: 1, targetDays: target, formOpen: false, editingId: null,
+      colFilters: { items: defaultTurnCols('items'), storeDetails: defaultTurnCols('storeDetails'), stores: defaultTurnCols('stores') }
+    };
+  }
+
+  // ---------------- 表格列筛选（供应商管理 / 品种周转）：每列表头下方一个筛选控件 ----------------
+  //   文本列：包含匹配；枚举列（负责人 / 定位 / 门店）：下拉；数值列：数字（精确）、最小-最大、>=n、>n、<=n、<n。
+  function defaultSupplierCols() {
+    return { name: '', owner: 'all', varietyCount: '', amount: '', arrivalDays: '', paymentDays: '', settlement: '', note: '' };
+  }
+  function defaultSupplierUi() {
+    return { q: '', pos: 'all', cols: defaultSupplierCols(), formOpen: false, editingId: null };
+  }
+  function supCols() {
+    if (!ui.suppliers.cols) ui.suppliers.cols = defaultSupplierCols();
+    return ui.suppliers.cols;
+  }
+  function defaultTurnCols(sub) {
+    if (sub === 'storeDetails') return { name: '', owner: 'all', stock: '', sales7: '', sales30: '', days: '', sug7: '', sug30: '' };
+    if (sub === 'stores') return { store: 'all', skus: '', stock: '', s7: '', s30: '', days: '', sug7: '', sug30: '' };
+    return { name: '', owner: 'all', stockZb: '', stockYq: '', stockMd: '', totalStock: '', sales7: '', sales30: '', avgAmt: '', salesAmt: '', days: '', sug7: '', sug30: '' };
+  }
+  function turnCols(sub) {
+    if (!ui.turnover.colFilters) ui.turnover.colFilters = {};
+    if (!ui.turnover.colFilters[sub]) ui.turnover.colFilters[sub] = defaultTurnCols(sub);
+    return ui.turnover.colFilters[sub];
+  }
+  function resetTurnCols(sub) {
+    if (!ui.turnover.colFilters) ui.turnover.colFilters = {};
+    ui.turnover.colFilters[sub] = defaultTurnCols(sub);
+    if (sub === 'storeDetails') ui.turnover.store = 'all';
+  }
+  function resetSupplierCols() {
+    ui.suppliers.cols = defaultSupplierCols();
+    ui.suppliers.pos = 'all';
+  }
+  function colFilterActive(v) { return v != null && String(v) !== '' && String(v) !== 'all'; }
+  function turnColsActiveCount(sub) {
+    var f = turnCols(sub), n = 0;
+    Object.keys(f).forEach(function (k) { if (colFilterActive(f[k])) n++; });
+    if (sub === 'storeDetails' && ui.turnover.store && ui.turnover.store !== 'all') n++;
+    return n;
+  }
+  function supColsActiveCount() {
+    var f = supCols(), n = 0;
+    Object.keys(f).forEach(function (k) { if (colFilterActive(f[k])) n++; });
+    if (ui.suppliers.pos && ui.suppliers.pos !== 'all') n++;
+    return n;
+  }
+  function textIncludes(hay, needle) {
+    var q = String(needle == null ? '' : needle).trim().toLowerCase();
+    if (!q) return true;
+    return String(hay == null ? '' : hay).toLowerCase().indexOf(q) >= 0;
+  }
+  function parseNumFilter(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s) return null;
+    s = s.replace(/\s+/g, '').replace(/≥/g, '>=').replace(/≤/g, '<=').replace(/～/g, '~').replace(/[－—]/g, '-');
+    s = s.replace(/(\d),(?=\d)/g, '$1');
+    var m;
+    if (/^-?\d+(\.\d+)?$/.test(s)) { var a0 = parseFloat(s); return { op: 'eq', a: a0, b: a0 }; }
+    m = /^(>=|<=|>|<|=)(-?\d+(?:\.\d+)?)$/.exec(s);
+    if (m) return { op: m[1], a: parseFloat(m[2]) };
+    m = /^(-?\d+(?:\.\d+)?)[-~](-?\d+(?:\.\d+)?)$/.exec(s);
+    if (m) {
+      var x = parseFloat(m[1]), y = parseFloat(m[2]);
+      if (y < x) { var tmp = x; x = y; y = tmp; }
+      return { op: 'range', a: x, b: y };
+    }
+    return { invalid: true };
+  }
+  function matchNumFilter(value, raw) {
+    var pf = parseNumFilter(raw);
+    if (!pf) return true;
+    if (pf.invalid) return false;
+    if (value == null || !isFinite(value)) return false;
+    var v = Number(value);
+    switch (pf.op) {
+      case 'eq': case '=': return Math.abs(v - pf.a) <= 1e-6;
+      case '>': return v > pf.a + 1e-9;
+      case '>=': return v >= pf.a - 1e-9;
+      case '<': return v < pf.a - 1e-9;
+      case '<=': return v <= pf.a + 1e-9;
+      case 'range': return v >= pf.a - 1e-9 && v <= pf.b + 1e-9;
+    }
+    return false;
+  }
+  function matchOwnerFilter(owner, sel) {
+    if (!sel || sel === 'all') return true;
+    var o = String(owner == null ? '' : owner).trim();
+    if (sel === '__none__') return !o;
+    return o === sel;
+  }
+  function colFilterInputHtml(scope, field, value, numeric, label) {
+    var raw = String(value == null ? '' : value);
+    var active = false, invalid = false;
+    if (raw.trim()) {
+      if (numeric) { var pf = parseNumFilter(raw); invalid = !!(pf && pf.invalid); active = !invalid; }
+      else active = true;
+    }
+    var cls = 'col-filter-input' + (numeric ? ' col-filter-num' : '') + (invalid ? ' filter-invalid' : (active ? ' filter-active' : ''));
+    var tip = invalid ? '格式无效：请输入数字、最小-最大（如 100-500）或 >=n / <=n / >n / <n'
+      : (numeric ? (label + '：数字精确匹配；区间 输入 最小-最大（如 100-500）；或 >=n、>n、<=n、<n') : (label + '：包含匹配'));
+    return '<input type="text" class="' + cls + '" data-col-filter="' + scope + '.' + field + '" value="' + escapeHtml(raw) + '" placeholder="' + (numeric ? '范围' : '筛选') + '" title="' + escapeHtml(tip) + '" aria-label="' + escapeHtml('筛选 ' + label) + '" autocomplete="off" spellcheck="false" inputmode="' + (numeric ? 'decimal' : 'text') + '">';
+  }
+  function colFilterSelectHtml(scope, field, value, options, label) {
+    var cur = (value == null || value === '') ? 'all' : String(value);
+    return '<select class="col-filter-select' + (cur !== 'all' ? ' filter-active' : '') + '" data-col-filter-select="' + scope + '.' + field + '" aria-label="' + escapeHtml('筛选 ' + label) + '" title="' + escapeHtml('筛选 ' + label) + '">' +
+      options.map(function (o) { return '<option value="' + escapeHtml(o[0]) + '"' + (o[0] === cur ? ' selected' : '') + '>' + escapeHtml(o[1]) + '</option>'; }).join('') + '</select>';
+  }
+  function ownerFilterOptions(scope) {
+    var src = scope === 'sup' ? state.suppliers : state.turnItems;
+    var counts = {};
+    (src || []).forEach(function (x) { var o = String(x.owner || '').trim(); if (o) counts[o] = (counts[o] || 0) + 1; });
+    var names = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a] || a.localeCompare(b, 'zh-CN'); });
+    var opts = [['all', '全部']];
+    names.forEach(function (n) { opts.push([n, n]); });
+    opts.push(['__none__', '未填']);
+    return opts;
+  }
+  function storeFilterOptions() {
+    var opts = [['all', '全部门店']];
+    allStoreNames().forEach(function (s) { opts.push([s, s]); });
+    return opts;
+  }
+  function posFilterOptions() {
+    var opts = [['all', '全部']];
+    for (var i = 0; i < SUPPLIER_POSITIONS.length; i++) opts.push([SUPPLIER_POSITIONS[i], SUPPLIER_POSITIONS[i]]);
+    opts.push(['none', '未标注']);
+    return opts;
+  }
+  function restoreColFilterFocus(key, s, en) {
+    var el = document.querySelector('[data-col-filter="' + key + '"]');
+    if (!el) return;
+    try {
+      el.focus({ preventScroll: true });
+      if (s != null && el.setSelectionRange) el.setSelectionRange(s, en == null ? s : en);
+    } catch (e) { /* ignore */ }
+  }
+  function applyColFilterInput(t) {
+    var key = t.getAttribute('data-col-filter') || '';
+    var dot = key.indexOf('.');
+    if (dot < 0) return;
+    var scope = key.slice(0, dot), field = key.slice(dot + 1);
+    var s = null, en = null;
+    try { s = t.selectionStart; en = t.selectionEnd; } catch (e) { /* ignore */ }
+    if (scope === 'sup') {
+      supCols()[field] = t.value;
+      refreshSupplierRows();
+      restoreColFilterFocus(key, s, en);
+    } else {
+      turnCols(scope)[field] = t.value;
+      ui.turnover.page = 1;
+      refreshTurnRows();
+      restoreColFilterFocus(key, s, en);
+    }
+  }
+  function applyColFilterSelect(t) {
+    var key = t.getAttribute('data-col-filter-select') || '';
+    var dot = key.indexOf('.');
+    if (dot < 0) return;
+    var scope = key.slice(0, dot), field = key.slice(dot + 1);
+    var val = t.value || 'all';
+    if (scope === 'sup') {
+      if (field === 'pos') ui.suppliers.pos = val;
+      else supCols()[field] = val;
+      refreshSupplierRows();
+    } else {
+      if (scope === 'storeDetails' && field === 'store') ui.turnover.store = val;
+      else turnCols(scope)[field] = val;
+      ui.turnover.page = 1;
+      refreshTurnRows();
+    }
+  }
+  // 供应商列筛选匹配
+  function supplierColsMatch(s) {
+    var f = supCols();
+    if (!textIncludes(s.name, f.name)) return false;
+    if (!matchOwnerFilter(s.owner, f.owner)) return false;
+    if (!textIncludes(s.settlement, f.settlement)) return false;
+    if (!textIncludes(s.note, f.note)) return false;
+    if (!matchNumFilter(s.varietyCount, f.varietyCount)) return false;
+    if (!matchNumFilter(s.amount, f.amount)) return false;
+    if (!matchNumFilter(s.arrivalDays, f.arrivalDays)) return false;
+    if (!matchNumFilter(s.paymentDays, f.paymentDays)) return false;
+    return true;
+  }
+  // 品种周转（商品维度）列筛选匹配
+  function itemNameText(t) { return (t.name + ' ' + (t.code || '') + ' ' + (t.spec || '') + ' ' + (t.fac || '')).toLowerCase(); }
+  function itemMetricFilterActive(f) {
+    return !!(String(f.stockZb || '').trim() || String(f.stockYq || '').trim() || String(f.stockMd || '').trim() || String(f.totalStock || '').trim() || String(f.sales7 || '').trim() || String(f.sales30 || '').trim() || String(f.avgAmt || '').trim() || String(f.salesAmt || '').trim() || String(f.days || '').trim() || String(f.sug7 || '').trim() || String(f.sug30 || '').trim());
+  }
+  function itemColsActive(f) {
+    return !!(String(f.name || '').trim() || (f.owner && f.owner !== 'all') || itemMetricFilterActive(f));
+  }
+  function itemColsMatch(t, target, f) {
+    if (String(f.name || '').trim() && !textIncludes(itemNameText(t), f.name)) return false;
+    if (!matchOwnerFilter(t.owner, f.owner)) return false;
+    if (!itemMetricFilterActive(f)) return true;
+    var m = itemTurnMetrics(t, target);
+    if (!matchNumFilter(m.stockZb, f.stockZb)) return false;
+    if (!matchNumFilter(m.stockYq, f.stockYq)) return false;
+    if (!matchNumFilter(m.stockMd, f.stockMd)) return false;
+    if (!matchNumFilter(m.stock, f.totalStock)) return false;
+    if (!matchNumFilter(m.s7, f.sales7)) return false;
+    if (!matchNumFilter(m.s30, f.sales30)) return false;
+    if (!matchNumFilter(m.amt ? round2(m.avgAmt / 10000) : null, f.avgAmt)) return false;
+    if (!matchNumFilter(m.amt ? round2((m.amt.s || 0) / 10000) : null, f.salesAmt)) return false;
+    if (!matchNumFilter(m.days, f.days)) return false;
+    if (!matchNumFilter(m.sug7, f.sug7)) return false;
+    if (!matchNumFilter(m.sug30, f.sug30)) return false;
+    return true;
+  }
+  // 分门店品种明细列筛选匹配
+  function storeDetailColsActive(f) {
+    return !!(String(f.name || '').trim() || (f.owner && f.owner !== 'all') || String(f.stock || '').trim() || String(f.sales7 || '').trim() || String(f.sales30 || '').trim() || String(f.days || '').trim() || String(f.sug7 || '').trim() || String(f.sug30 || '').trim());
+  }
+  function storeRowColsMatch(r, target, f) {
+    if (String(f.name || '').trim() && !textIncludes(r.name + ' ' + (r.code || '') + ' ' + (r.spec || '') + ' ' + (r.fac || ''), f.name)) return false;
+    if (!matchOwnerFilter(r.owner, f.owner)) return false;
+    var needM = !!(String(f.days || '').trim() || String(f.sug7 || '').trim() || String(f.sug30 || '').trim());
+    var m = needM ? storeRowTurn(r, target) : null;
+    if (!matchNumFilter(r.stock, f.stock)) return false;
+    if (!matchNumFilter(r.sales7, f.sales7)) return false;
+    if (!matchNumFilter(r.sales30, f.sales30)) return false;
+    if (needM) {
+      if (!matchNumFilter(m.days, f.days)) return false;
+      if (!matchNumFilter(m.sug7, f.sug7)) return false;
+      if (!matchNumFilter(m.sug30, f.sug30)) return false;
+    }
+    return true;
+  }
+  // 门店汇总列筛选匹配
+  function storeSummaryColsMatch(r, f) {
+    if (f.store && f.store !== 'all' && r.store !== f.store) return false;
+    if (!matchNumFilter(r.skus, f.skus)) return false;
+    if (!matchNumFilter(r.stock, f.stock)) return false;
+    if (!matchNumFilter(r.s7, f.s7)) return false;
+    if (!matchNumFilter(r.s30, f.s30)) return false;
+    if (!matchNumFilter(r.days, f.days)) return false;
+    if (!matchNumFilter(r.sug7, f.sug7)) return false;
+    if (!matchNumFilter(r.sug30, f.sug30)) return false;
+    return true;
   }
 
   var AI_SYSTEM_PROMPT = '你是一名服务医药商业公司（医药流通企业）的经营分析助理，擅长财务与经营指标解读。回答只基于用户提供的数据，不编造数字或外部信息，语言专业、简洁、可执行。使用简体中文输出。';
@@ -69,7 +311,7 @@
     compare: 'mom',            // none | mom | yoy
     chartMetric: 'revenue',
     import: { text: '', plan: null, error: null, issues: [], result: null },
-    suppliers: { q: '', pos: 'all', formOpen: false, editingId: null },
+    suppliers: defaultSupplierUi(),
     turnover: defaultTurnUi(),
     ai: emptyAi(),
     saveStatus: { mode: 'idle', at: null, err: '' },
@@ -287,6 +529,7 @@
       list.push({
         id: id,
         name: String(s.name).trim(),
+        owner: String(s.owner || '').trim(),
         arrivalDays: nonNegValue(s.arrivalDays),
         paymentDays: nonNegValue(s.paymentDays),
         settlement: String(s.settlement || '').trim(),
@@ -312,6 +555,14 @@
       days: nonNegValue(c.days)   // 旧版手填周转天数，仅兼容保留，不再参与计算
     };
   }
+  // 金额口径：{ b: 期初库存金额, e: 期末库存金额, s: 周期销售金额, c: 销售周期天数 }
+  function sanitizeAmt(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var b = nonNegValue(raw.b), e = nonNegValue(raw.e), s = nonNegValue(raw.s), c = nonNegValue(raw.c);
+    if (b == null && e == null && s == null && c == null) return null;
+    var cb = c != null && c > 0 ? c : 30;
+    return { b: b || 0, e: e || 0, s: s || 0, c: cb };
+  }
   function sanitizeTurnList(raw) {
     var list = [];
     var seen = {};
@@ -332,7 +583,8 @@
           yqStock: nonNegValue(d.yqStock) || 0,
           sales7: nonNegValue(d.sales7) || 0,
           sales30: nonNegValue(d.sales30) || 0,
-          eff7: nonNegValue(d.eff7)
+          eff7: nonNegValue(d.eff7),
+          amt: sanitizeAmt(d.amt)
         });
       });
       list.push({
@@ -342,6 +594,7 @@
         name: String(t.name).trim(),
         spec: String(t.spec || '').trim(),
         fac: String(t.fac || '').trim(),
+        owner: String(t.owner || '').trim(),
         eff7: nonNegValue(t.eff7),
         channels: {
           zhongbao: sanitizeChannel(ch.zhongbao),
@@ -349,7 +602,8 @@
           store: sanitizeChannel(ch.store)
         },
         storeDetails: details,
-        arrivalDays: nonNegValue(t.arrivalDays)
+        arrivalDays: nonNegValue(t.arrivalDays),
+        amt: sanitizeAmt(t.amt)
       });
     });
     return list;
@@ -710,11 +964,14 @@
     if (!m) return '';
     var sm = m.summary || {};
     var ct = (m.contracts && typeof m.contracts === 'object') ? m.contracts : {};
+    var ownerSkipRows = (typeof m.ownerSkippedRows === 'number') ? m.ownerSkippedRows : (typeof sm.ownerSkippedRows === 'number' ? sm.ownerSkippedRows : 0);
+    var ownerSkipNote = '对码表中睿择编码（B 列）为空的行不计负责人' + (ownerSkipRows > 0 ? '（当前 ' + fmtNum(ownerSkipRows, 0, 0) + ' 行）' : '');
     var items;
     if (kind === 'suppliers') {
       items =
         '<li><strong>数据来源：</strong>《' + escapeHtml(m.source || '看板数据.xlsx') + '》的「采购 入库日期」（' + escapeHtml(m.purchaseRange || '') + '）与「供应商情况」工作表，按采购入库表的「供货单位」汇总为 ' + fmtNum(sm.suppliers || 0, 0, 0) + ' 家（其中 ' + fmtNum((sm.suppliers || 0) - (sm.sup_withArrival || 0), 0, 0) + ' 家仅见于供应商情况表、未发生购进）。</li>' +
-        '<li><strong>到货周期：</strong>「购进 · 正式」单据的 制单日期（视为品种入库日期）− 采购订单日期 的平均天数，保留 1 位小数；没有购进单据时留空。</li>' +
+        '<li><strong>负责人（采购负责人）：</strong>取自对码表「' + escapeHtml(m.ownerSheet || '对码关系 / 中宝睿择对码表和负责人') + '」的「采购负责人」，按「供货单位」匹配供应商名称（' + ownerSkipNote + '）：' + fmtNum(sm.sup_withOwner || 0, 0, 0) + ' / ' + fmtNum(sm.suppliers || 0, 0, 0) + ' 家供应商有负责人（同一供应商对应多个负责人时合并显示），其余留空，可在「编辑」中维护。</li>' +
+        '<li><strong>报货在途天数：</strong>「购进 · 正式」单据的 制单日期（视为品种入库日期）− 采购订单日期 的平均天数，保留 1 位小数；没有购进单据时留空。</li>' +
         '<li><strong>规模：</strong>「购进 · 正式」单据的品种数量（按商品编码去重）与含税金额合计（万元）。</li>' +
         (ct.matchedSuppliers
           ? '<li><strong>付款条款（上游合同）：</strong>逐份识别《' + escapeHtml(ct.source || '上游合同（双方盖章）') + '》' + fmtNum(ct.contractCount || 0, 0, 0) + ' 份合同并人工核对勾选项与手写天数（' + escapeHtml(ct.updatedAt || '') + ' 更新）：' + fmtNum(ct.matchedSuppliers || 0, 0, 0) + ' 家供应商匹配到合同，其中 ' + fmtNum(ct.byContract || 0, 0, 0) + ' 家由合同明确账期（付款周期标「合同」）；其余沿用「供应商情况」表按结算方式估算（月结、账期30天 → 30 天；电汇承兑 60天 → 60 天；货到付款、预付款 → 0 天），标「估算」。</li>' +
@@ -725,14 +982,29 @@
     } else {
       var storeNames = (Array.isArray(m.stores) ? m.stores : []);
       var storeCount = storeNames.length || 10;
+      var amtSourceCur = m.amountSource || sm.turn_amtSource || '';
+      var amtColsCur = (m.amountCols && typeof m.amountCols === 'object') ? m.amountCols : {};
+      var amtColNames = [];
+      [['b', '期初库存金额'], ['e', '期末库存金额'], ['s', '周期销售金额'], ['c', '销售周期天数']].forEach(function (kv) {
+        if (amtColsCur[kv[0]]) amtColNames.push('「' + escapeHtml(amtColsCur[kv[0]]) + '」');
+      });
+      var amtWith = sm.turn_withAmt || 0;
+      var amtNote;
+      if (amtSourceCur === 'table') {
+        amtNote = '当前数据取表格金额列' + (amtColNames.length ? '：' + amtColNames.join('、') : '（「日销售数据」表新增的 期初库存金额、期末库存金额、周期销售金额、销售周期天数）') +
+          '，取 10 家药房「发货渠道 = 汇总」行（汇总行缺失时用 仓库 + 门店 行之和）；商品维度为 10 家药房合计，分门店明细 / 门店汇总按对应门店取值。有金额数据的商品 ' + fmtNum(amtWith, 0, 0) + ' 个。';
+      } else {
+        amtNote = '当前数据未含金额列，已按成本价（进价）折算：期末库存金额 = 库存 × 进价、期初库存金额 = 期末库存金额、周期销售金额 = 30 天销量 × 进价、销售周期天数 = 30；进价依次取中宝库存「最近进价」→ 采购表最近一笔「购进 · 正式」含税单价 → 摇钱树「上次补货价格」（或 库存金额 ÷ 可售库存）。已折算 ' + fmtNum(amtWith, 0, 0) + ' 个商品，其余 ' + fmtNum(Math.max(0, (sm.turnItems || 0) - amtWith), 0, 0) + ' 个商品缺进价，周转显示「—」；导入含「期初库存金额、期末库存金额、周期销售金额、销售周期天数」列的表格后按表格金额计算。';
+      }
       items =
         '<li><strong>库存来源：</strong>共 ' + fmtNum(sm.turnItems || 0, 0, 0) + ' 个商品——中宝 = 「' + escapeHtml(sm.zbSheet || '中宝库存') + '」表按商品编码（中宝编码）取的「业务库存」；摇钱树 = 「摇钱树库存」表按乐药编码汇总各合作仓的「可售库存」（合计 ' + fmtNum(sm.turn_yqStock || 0, 0, 0) + '），并按该表「门店名称」列归属到对应药房门店（已归属 ' + fmtNum(sm.turn_yqInStore || 0, 0, 0) + '）；门店 = 「日销售数据」表「发货渠道 = 门店」、且门店属于下列 ' + fmtNum(storeCount, 0, 0) + ' 家药房的「库存（仓库/门店剩余可用库存）」（合计 ' + fmtNum(sm.turn_storeStock || 0, 0, 0) + '）。<strong>总库存 = 中宝业务库存 + 摇钱树可售库存 + 门店剩余可用库存</strong>（商品维度各渠道分列，不重复计）。</li>' +
         '<li><strong>门店库存（分门店品种明细 / 门店汇总）：</strong><strong>门店库存 = 该门店「发货渠道 = 门店」剩余可用库存 + 摇钱树表「门店名称」归属到该门店的「可售库存」</strong>（分门店明细门店库存合计 ' + fmtNum(sm.turn_storeDetailStock || 0, 0, 0) + ' = 门店剩余可用 ' + fmtNum(sm.turn_storeStock || 0, 0, 0) + ' + 摇钱树可售 ' + fmtNum(sm.turn_yqInStore || 0, 0, 0) + '；不含中宝；中宝 + 门店库存合计 = 总库存）。分门店明细与导出中用「其中门店剩余可用」「其中摇钱树可售」分别记录两部分（悬停「门店库存」看拆分）；摇钱树表「门店名称」为 ' + fmtNum(sm.turn_yqStoreSeen || 0, 0, 0) + ' 家药房（其余药房无摇钱树库存），未归属到 10 家药房的摇钱树库存为 ' + fmtNum(sm.turn_yqOtherStock || 0, 0, 0) + '。</li>' +
         '<li><strong>药房范围（' + fmtNum(storeCount, 0, 0) + ' 家）：</strong>' + (storeNames.length ? storeNames.map(escapeHtml).join('、') : '山东、沈阳、广州佑安、重庆、厦门、金华、苏州、北京、长沙、遵义定惠/佑安药房') + '；其它门店（含虚拟门店、外采专用、VIP 店等）不计入。</li>' +
-        '<li><strong>销量：</strong>取上述 ' + fmtNum(storeCount, 0, 0) + ' 家药房「发货渠道 = 汇总」行（= 仓库 + 门店，即每个门店的销量汇总；同门店同商品另有 仓库 / 门店 两行）的两列：「安全库存(近7天销量)」= 最近 7 天（' + escapeHtml(m.sales7Range || '') + '）每日销量之和（合计 ' + fmtNum(sm.turn_sales7 || 0, 0, 0) + '）；「安全库存(近30天销量)」= 近 30 天销量（真正的 30 天窗口，合计 ' + fmtNum(sm.turn_sales30 || 0, 0, 0) + '；表内 27 个日期列 ' + escapeHtml(m.salesRange || '') + ' 只是 12-01 起，比 30 天列少 11-28~11-30 三天）。门店剩余可用库存取「发货渠道 = 门店」的「库存（仓库/门店剩余可用库存）」。摇钱树表自带的近 7 天 / 近 30 天销量不计入。</li>' +
-        '<li><strong>周转天数（表格口径）：</strong>按 7 天：库存 ÷（7 天销量 ÷ 7 天有效天数），有效天数 = 最近 7 天中该商品在 ' + fmtNum(storeCount, 0, 0) + ' 家药房汇总销量合计有销量的天数（0 天按 7 天，同摇钱树表的「有效日均 / 算可售天数」）；按 30 天：库存 ÷ 30 天销量 × 30（按 30 天折算日均）。无销量时不计算（显示「—」）。KPI / 合计行的 7 天周转 = 合计总库存 ÷ 合计 7 天有效日均（Σ 各商品 7 天销量 ÷ 有效天数）；30 天 = 合计总库存 ÷ 合计 30 天销量 × 30。</li>' +
+        '<li><strong>销量：</strong>取上述 ' + fmtNum(storeCount, 0, 0) + ' 家药房「发货渠道 = 汇总」行（= 仓库 + 门店，即每个门店的销量汇总；同门店同商品另有 仓库 / 门店 两行）的两列：「安全库存(近7天销量)」= 最近 7 天（' + escapeHtml(m.sales7Range || '') + '）每日销量之和（合计 ' + fmtNum(sm.turn_sales7 || 0, 0, 0) + '）；「安全库存(近30天销量)」= 近 30 天销量（真正的 30 天窗口，合计 ' + fmtNum(sm.turn_sales30 || 0, 0, 0) + '；表内日期列 ' + escapeHtml(m.salesRange || '') + ' 起点晚于 30 天窗口，比 30 天列少数天）。门店剩余可用库存取「发货渠道 = 门店」的「库存（仓库/门店剩余可用库存）」。摇钱树表自带的近 7 天 / 近 30 天销量不计入。</li>' +
+        '<li><strong>周转天数（金额口径）：</strong>（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数。' + amtNote + '合计 / KPI / 门店汇总的周转天数按销售金额日均加权：Σ 平均库存金额 ÷ Σ（周期销售金额 ÷ 销售周期天数）；无周期销售金额或未取得金额数据时不计算（显示「—」）。</li>' +
         '<li><strong>补货建议：</strong>max(0, ⌈目标库存天数 × 日均销量 − 库存⌉)：按 7 天口径的日均 = 7 天有效日均（7 天销量 ÷ 有效天数），按 30 天口径的日均 = 30 天销量 ÷ 30；目标库存天数可在页面调整（默认 ' + fmtNum(m.targetDays || sm.turn_targetDays || 30, 0, 0) + ' 天）。商品维度用总库存与 10 家门店合计销量，分门店明细用该门店库存（= 该门店剩余可用库存 + 摇钱树表「门店名称」归属到该门店的可售库存）与门店销量（门店有效天数 = 该门店该商品最近 7 天有销量的天数）。</li>' +
         '<li><strong>商品匹配：</strong>中宝库存按中宝编码、摇钱树按乐药编码（其次「本公司商品编码」= 中宝编码）匹配日销售商品；匹配不到日销售的中宝/摇钱树商品单独成行；同一编码对应多个商品时归入 10 家门店销量最大的商品，不重复计库存。</li>' +
+        '<li><strong>负责人（采购负责人）：</strong>取自对码表（「' + escapeHtml(m.ownerSheet || '对码关系 / 中宝睿择对码表和负责人') + '」）的「采购负责人」，按 睿择编码 → 中宝编码 → 乐药编码 匹配商品，' + ownerSkipNote + '：' + fmtNum(sm.turn_withOwner || 0, 0, 0) + ' / ' + fmtNum(sm.turnItems || 0, 0, 0) + ' 个商品有负责人（含中宝独立品种）；未收录的商品显示「—」，可在商品「编辑」中维护。</li>' +
         '<li><strong>分门店品种明细 / 门店汇总：</strong>由上述 ' + fmtNum(storeCount, 0, 0) + ' 家药房「发货渠道 = 门店」、有库存或销量的门店 × 商品组合展开，并合入「摇钱树库存」表按「门店名称」归属到该门店的可售库存（<strong>门店库存 = 门店剩余可用 + 摇钱树可售</strong>）；摇钱树可售库存归属到对应商品后，若该门店原本没有该商品的日销售记录，则新增一条门店 × 商品明细（门店库存 = 摇钱树可售，销量为 0）；门店剩余可用库存负值按 0 计。</li>';
     }
     if (m.importedAt) {
@@ -771,7 +1043,7 @@
       state.meta.turnVersion = seed.meta.turnVersion;
     }
     if (state.meta) delete state.meta.importMeta;
-    ui.suppliers = { q: '', pos: 'all', formOpen: false, editingId: null };
+    ui.suppliers = defaultSupplierUi();
     ui.turnover = defaultTurnUi();
     await flushSave();
     toast('已载入看板原始数据：' + state.suppliers.length + ' 家供应商、' + state.turnItems.length + ' 个商品');
@@ -808,9 +1080,24 @@
   function kanbanImportSummaryText(res) {
     var sm = res.meta.summary || {};
     var lines = [];
-    lines.push('已解析「' + (res.meta.source || '表格') + '」：' + res.suppliers.length + ' 家供应商（其中 ' + fmtNum(sm.sup_withContract || 0, 0, 0) + ' 家由上游合同明确账期）、' + res.turnItems.length + ' 个商品周转记录。');
+    if (res.meta.suppliersCarried) {
+      lines.push('已解析「' + (res.meta.source || '表格') + '」：表格未含「采购 入库日期」「供应商情况」工作表（如《妙答原始数据.xlsx》），沿用当前 ' + res.suppliers.length + ' 家供应商档案（负责人按对码表更新）；' + res.turnItems.length + ' 个商品周转记录。');
+    } else {
+      lines.push('已解析「' + (res.meta.source || '表格') + '」：' + res.suppliers.length + ' 家供应商（其中 ' + fmtNum(sm.sup_withContract || 0, 0, 0) + ' 家由上游合同明确账期）、' + res.turnItems.length + ' 个商品周转记录。');
+    }
     lines.push('库存：中宝 ' + fmtNum(sm.turn_zbStock || 0, 0, 0) + ' + 摇钱树 ' + fmtNum(sm.turn_yqStock || 0, 0, 0) + ' + 门店剩余可用 ' + fmtNum(sm.turn_storeStock || 0, 0, 0) + ' = 总库存 ' + fmtNum(sm.turn_totalStock || 0, 0, 0) + '；分门店明细 ' + fmtNum(sm.turn_storeSkuRows || 0, 0, 0) + ' 条（门店库存 ' + fmtNum(sm.turn_storeDetailStock || 0, 0, 0) + '，其中摇钱树 ' + fmtNum(sm.turn_yqInStore || 0, 0, 0) + '）。');
-    lines.push('销量：7 天 ' + fmtNum(sm.turn_sales7 || 0, 0, 0) + '（' + (res.meta.sales7Range || '—') + '），30 天 ' + fmtNum(sm.turn_sales30 || 0, 0, 0) + '；采购期间 ' + (res.meta.purchaseRange || '—') + '；识别到 ' + fmtNum(sm.matchedStores || 0, 0, 0) + ' 家指定药房。');
+    var prTxt = String(res.meta.purchaseRange || '').trim();
+    lines.push('销量：7 天 ' + fmtNum(sm.turn_sales7 || 0, 0, 0) + '（' + (res.meta.sales7Range || '—') + '），30 天 ' + fmtNum(sm.turn_sales30 || 0, 0, 0) + (prTxt && prTxt !== '~' ? '；采购期间 ' + prTxt : '；未含采购入库表') + '；识别到 ' + fmtNum(sm.matchedStores || 0, 0, 0) + ' 家指定药房。');
+    var skipRows = (typeof res.meta.ownerSkippedRows === 'number') ? res.meta.ownerSkippedRows : (sm.ownerSkippedRows || 0);
+    lines.push('负责人：供应商 ' + fmtNum(sm.sup_withOwner || 0, 0, 0) + ' / ' + res.suppliers.length + ' 家有负责人，商品 ' + fmtNum(sm.turn_withOwner || 0, 0, 0) + ' / ' + res.turnItems.length + ' 个有负责人（来自对码表「采购负责人」' + (skipRows > 0 ? '；对码表中睿择编码（B 列）为空的行不计负责人，共 ' + fmtNum(skipRows, 0, 0) + ' 行' : '') + '）。');
+    var amtSrc = res.meta.amountSource || sm.turn_amtSource || 'cost';
+    if (amtSrc === 'table') {
+      var ac = res.meta.amountCols || {};
+      var cn = [ac.b, ac.e, ac.s, ac.c].filter(function (x) { return !!x; });
+      lines.push('周转（金额口径）：识别到金额列' + (cn.length ? '「' + cn.join('」「') + '」' : '') + '，' + fmtNum(sm.turn_withAmt || 0, 0, 0) + ' 个商品有金额数据；周转天数（按销售金额日均加权）' + fmtDays(sm.turn_daysAmt) + ' 天。');
+    } else {
+      lines.push('周转（金额口径）：表格未含金额列（期初库存金额、期末库存金额、周期销售金额、销售周期天数），已按成本价（进价）折算 ' + fmtNum(sm.turn_withAmt || 0, 0, 0) + ' / ' + fmtNum(sm.turnItems || 0, 0, 0) + ' 个商品（其余缺进价显示「—」）；周转天数（按销售金额日均加权）' + fmtDays(sm.turn_daysAmt) + ' 天。');
+    }
     if (sm.turn_yqOtherStock > 0) lines.push('注意：有 ' + fmtNum(sm.turn_yqOtherStock, 0, 0) + ' 件摇钱树可售库存的门店名称不属于 10 家药房，未归入分门店明细（仍计入摇钱树库存合计）。');
     return lines.join('\n');
   }
@@ -825,11 +1112,15 @@
       await new Promise(function (r) { setTimeout(r, 50); });
       var buf = await file.arrayBuffer();
       var ct = contractTermsFromSeed();
-      var res = await window.KanbanImport.build(buf, { fileName: file.name, contracts: ct.terms, contractsMeta: ct.meta });
+      var res = await window.KanbanImport.build(buf, { fileName: file.name, contracts: ct.terms, contractsMeta: ct.meta, existingSuppliers: state.suppliers });
       var sm = res.meta.summary || {};
       var hasAny = state.suppliers.length > 0 || state.turnItems.length > 0;
       var msg = kanbanImportSummaryText(res);
-      if (hasAny) msg += '\n当前已有的 ' + state.suppliers.length + ' 家供应商与 ' + state.turnItems.length + ' 个品种周转记录（含手工修改与示例）将被覆盖；公司指标数据不受影响。';
+      if (res.meta.suppliersCarried) {
+        msg += '\n当前已有的 ' + state.turnItems.length + ' 个品种周转记录（含手工修改与示例）将被覆盖；供应商档案沿用当前 ' + res.suppliers.length + ' 家（仅按对码表更新负责人）；公司指标数据不受影响。';
+      } else if (hasAny) {
+        msg += '\n当前已有的 ' + state.suppliers.length + ' 家供应商与 ' + state.turnItems.length + ' 个品种周转记录（含手工修改与示例）将被覆盖；公司指标数据不受影响。';
+      }
       var ok = await confirmDialog({
         title: '导入看板表格',
         message: msg,
@@ -842,7 +1133,7 @@
       state.meta = state.meta || {};
       state.meta.turnVersion = res.meta.turnVersion;
       state.meta.importMeta = res.meta;
-      ui.suppliers = { q: '', pos: 'all', formOpen: false, editingId: null };
+      ui.suppliers = defaultSupplierUi();
       ui.turnover = defaultTurnUi();
       await flushSave();
       toast('已导入「' + file.name + '」：' + state.suppliers.length + ' 家供应商、' + state.turnItems.length + ' 个商品');
@@ -884,6 +1175,42 @@
         contractFile: ss.contractFile || '',
         paymentBasis: ss.paymentBasis || 'estimate'
       };
+    });
+    return changed;
+  }
+
+  // 一次性迁移：看板供应商（kb_s_ 开头）按种子校准采购负责人。
+  // 旧版会把对码表中睿择编码（B 列）为空的行也算负责人；种子 turnVersion 升级（旧数据版本不一致）时按新规则同步校准，含清空失效的负责人。
+  // 其余情况仅补齐空负责人，不覆盖已有值；手工新增的供应商（非 kb_s_ 开头）不参与迁移。
+  function migrateSupplierOwners() {
+    var seed = kanbanSeed();
+    if (!seed || !Array.isArray(seed.suppliers) || !state.suppliers.length) return 0;
+    var allKb = state.suppliers.every(function (s) { return String(s.id).indexOf('kb_s_') === 0; });
+    if (!allKb) return 0;
+    var ver = (seed.meta && typeof seed.meta.turnVersion === 'number') ? seed.meta.turnVersion : 0;
+    var stale = !!(ver && (!state.meta || state.meta.turnVersion !== ver));
+    var byId = {};
+    seed.suppliers.forEach(function (x) { byId[x.id] = x; });
+    var changed = 0;
+    state.suppliers = state.suppliers.map(function (s) {
+      var ss = byId[s.id];
+      if (!ss) return s;
+      var want = ss.owner || '';
+      var cur = s.owner || '';
+      if (stale) {
+        if (cur === want) return s;
+        changed++;
+        var c0 = {};
+        Object.keys(s).forEach(function (k) { c0[k] = s[k]; });
+        c0.owner = want;
+        return c0;
+      }
+      if (!want || cur) return s;
+      changed++;
+      var c = {};
+      Object.keys(s).forEach(function (k) { c[k] = s[k]; });
+      c.owner = want;
+      return c;
     });
     return changed;
   }
@@ -943,16 +1270,16 @@
     return { companies: companies, records: records };
   }
   var SAMPLE_SUPPLIERS = [
-    { name: '示例·华东大流通医药', positions: ['大流通', '批发'], arrivalDays: 7, paymentDays: 30, settlement: '月结30天', varietyCount: 12, amount: 860, note: '华东区域主配，账期稳定' },
-    { name: '示例·康泰药业', positions: ['药企'], arrivalDays: 15, paymentDays: 0, settlement: '预付款', varietyCount: 4, amount: 320, note: '厂家直供，需预付' },
-    { name: '示例·乐药优选供应链', positions: ['乐药', '贴牌'], arrivalDays: 5, paymentDays: 15, settlement: '票到付款', varietyCount: 9, amount: 540, note: '乐药平台比价采购' },
-    { name: '示例·北方医药批发', positions: ['批发', '大流通'], arrivalDays: 10, paymentDays: 45, settlement: '月结45天', varietyCount: 18, amount: 1120, note: '' },
-    { name: '示例·仁和贴牌事业部', positions: ['贴牌', '药企'], arrivalDays: 20, paymentDays: 30, settlement: '月结30天', varietyCount: 6, amount: 260, note: '贴牌 OEM，起订量较高' }
+    { name: '示例·华东大流通医药', owner: '陈国程', positions: ['大流通', '批发'], arrivalDays: 7, paymentDays: 30, settlement: '月结30天', varietyCount: 12, amount: 860, note: '华东区域主配，账期稳定' },
+    { name: '示例·康泰药业', owner: '许金亮', positions: ['药企'], arrivalDays: 15, paymentDays: 0, settlement: '预付款', varietyCount: 4, amount: 320, note: '厂家直供，需预付' },
+    { name: '示例·乐药优选供应链', owner: '', positions: ['乐药', '贴牌'], arrivalDays: 5, paymentDays: 15, settlement: '票到付款', varietyCount: 9, amount: 540, note: '乐药平台比价采购' },
+    { name: '示例·北方医药批发', owner: '', positions: ['批发', '大流通'], arrivalDays: 10, paymentDays: 45, settlement: '月结45天', varietyCount: 18, amount: 1120, note: '' },
+    { name: '示例·仁和贴牌事业部', owner: '', positions: ['贴牌', '药企'], arrivalDays: 20, paymentDays: 30, settlement: '月结30天', varietyCount: 6, amount: 260, note: '贴牌 OEM，起订量较高' }
   ];
   function generateSampleSuppliers() {
     return SAMPLE_SUPPLIERS.map(function (s, i) {
       return {
-        id: 'sample_s' + (i + 1), name: s.name,
+        id: 'sample_s' + (i + 1), name: s.name, owner: s.owner || '',
         arrivalDays: s.arrivalDays, paymentDays: s.paymentDays, settlement: s.settlement,
         varietyCount: s.varietyCount, amount: s.amount, positions: s.positions.slice(), note: s.note
       };
@@ -960,22 +1287,31 @@
   }
   function generateSampleTurnItems() {
     var rows = [
-      { name: '示例·阿莫西林胶囊', spec: '0.25g×24粒', zb: 120, yqs: 300, md: { s: 85, s7: 72, s30: 310 }, sd: [['示例·药房甲', 45, 40, 170], ['示例·药房乙', 40, 32, 140]], arrivalDays: 3 },
-      { name: '示例·布洛芬缓释胶囊', spec: '0.3g×20粒', zb: 200, yqs: 450, md: { s: 60, s7: 66, s30: 260 }, sd: [['示例·药房甲', 35, 38, 150], ['示例·药房乙', 25, 28, 110]], arrivalDays: 4 },
-      { name: '示例·连花清瘟胶囊', spec: '0.35g×24粒', zb: 260, yqs: 510, md: { s: 110, s7: 70, s30: 300 }, sd: [['示例·药房甲', 60, 42, 190], ['示例·药房乙', 50, 28, 110]], arrivalDays: 3 },
-      { name: '示例·维生素C片', spec: '100mg×100片', zb: 90, yqs: 180, md: { s: 40, s7: 42, s30: 180 }, sd: [['示例·药房甲', 25, 26, 110], ['示例·药房乙', 15, 16, 70]], arrivalDays: 5 },
-      { name: '示例·蒙脱石散', spec: '3g×10袋', zb: 150, yqs: 330, md: { s: 70, s7: 49, s30: 210 }, sd: [['示例·药房甲', 40, 30, 130], ['示例·药房乙', 30, 19, 80]], arrivalDays: 6 }
+      { name: '示例·阿莫西林胶囊', spec: '0.25g×24粒', owner: '陈国程', zb: 120, yqs: 300, md: { s: 85, s7: 72, s30: 310 }, sd: [['示例·药房甲', 45, 40, 170], ['示例·药房乙', 40, 32, 140]], arrivalDays: 3, cost: 8.5 },
+      { name: '示例·布洛芬缓释胶囊', spec: '0.3g×20粒', owner: '许金亮', zb: 200, yqs: 450, md: { s: 60, s7: 66, s30: 260 }, sd: [['示例·药房甲', 35, 38, 150], ['示例·药房乙', 25, 28, 110]], arrivalDays: 4, cost: 12 },
+      { name: '示例·连花清瘟胶囊', spec: '0.35g×24粒', owner: '陈国程', zb: 260, yqs: 510, md: { s: 110, s7: 70, s30: 300 }, sd: [['示例·药房甲', 60, 42, 190], ['示例·药房乙', 50, 28, 110]], arrivalDays: 3, cost: 18 },
+      { name: '示例·维生素C片', spec: '100mg×100片', owner: '', zb: 90, yqs: 180, md: { s: 40, s7: 42, s30: 180 }, sd: [['示例·药房甲', 25, 26, 110], ['示例·药房乙', 15, 16, 70]], arrivalDays: 5, cost: 5.5 },
+      { name: '示例·蒙脱石散', spec: '3g×10袋', owner: '', zb: 150, yqs: 330, md: { s: 70, s7: 49, s30: 210 }, sd: [['示例·药房甲', 40, 30, 130], ['示例·药房乙', 30, 19, 80]], arrivalDays: 6, cost: 9 }
     ];
     return rows.map(function (r, i) {
+      var cost = r.cost;
+      var totalStock = r.zb + r.yqs + r.md.s;
+      var amt = { b: round2(totalStock * cost * 1.1), e: round2(totalStock * cost), s: round2(r.md.s30 * cost), c: 30 };
       return {
-        id: 'sample_t' + (i + 1), code: '', src: 'manual', name: r.name, spec: r.spec, fac: '', eff7: 7,
+        id: 'sample_t' + (i + 1), code: '', src: 'manual', name: r.name, spec: r.spec, fac: '', owner: r.owner || '', eff7: 7,
         channels: {
           zhongbao: { stock: r.zb },
           yaoqianshu: { stock: r.yqs },
           store: { stock: r.md.s, sales7: r.md.s7, sales30: r.md.s30 }
         },
-        storeDetails: r.sd.map(function (d) { return { store: d[0], stock: d[1], sales7: d[2], sales30: d[3], eff7: 7 }; }),
-        arrivalDays: r.arrivalDays
+        storeDetails: r.sd.map(function (d) {
+          return {
+            store: d[0], stock: d[1], storeStock: d[1], yqStock: 0, sales7: d[2], sales30: d[3], eff7: 7,
+            amt: { b: round2(d[1] * cost * 1.1), e: round2(d[1] * cost), s: round2(d[3] * cost), c: 30 }
+          };
+        }),
+        arrivalDays: r.arrivalDays,
+        amt: amt
       };
     });
   }
@@ -1061,7 +1397,7 @@
     ui.period = currentPeriod();
     ui.chartMetric = 'revenue';
     ui.ai = emptyAi();
-    ui.suppliers = { q: '', pos: 'all', formOpen: false, editingId: null };
+    ui.suppliers = defaultSupplierUi();
     ui.turnover = defaultTurnUi();
     await flushSave();
     toast('已清空全部数据');
@@ -2102,8 +2438,9 @@
     return state.suppliers.filter(function (s) {
       if (f.pos === 'none') { if (s.positions.length) return false; }
       else if (f.pos !== 'all') { if (s.positions.indexOf(f.pos) < 0) return false; }
+      if (!supplierColsMatch(s)) return false;
       if (!q) return true;
-      var hay = [s.name, s.settlement, s.note, s.contractTerms, s.contractFile, s.positions.join(' ')].join(' ').toLowerCase();
+      var hay = [s.name, s.owner || '', s.settlement, s.note, s.contractTerms, s.contractFile, s.positions.join(' ')].join(' ').toLowerCase();
       return hay.indexOf(q) >= 0;
     });
   }
@@ -2128,7 +2465,7 @@
         if (state.suppliers[i].id === ui.suppliers.editingId) { editing = state.suppliers[i]; break; }
       }
     }
-    var s = editing || { name: '', arrivalDays: null, paymentDays: null, settlement: '', varietyCount: null, amount: null, positions: [], note: '', contractTerms: '', contractFile: '', paymentBasis: 'estimate' };
+    var s = editing || { name: '', owner: '', arrivalDays: null, paymentDays: null, settlement: '', varietyCount: null, amount: null, positions: [], note: '', contractTerms: '', contractFile: '', paymentBasis: 'estimate' };
     var checks = SUPPLIER_POSITIONS.map(function (p) {
       var on = s.positions.indexOf(p) >= 0;
       return '<label class="check-chip"><input type="checkbox" name="positions" value="' + escapeHtml(p) + '"' + (on ? ' checked' : '') + '><span>' + escapeHtml(p) + '</span></label>';
@@ -2140,9 +2477,11 @@
         '<div class="form-grid">' +
           '<div class="form-field span-2"><label for="supName">供应商名称 <span class="req">*</span></label>' +
             '<input class="text-input" id="supName" name="name" maxlength="60" value="' + escapeHtml(s.name) + '" placeholder="如：华东医药商业" required></div>' +
+          '<div class="form-field"><label for="supOwner">负责人</label>' +
+            '<input class="text-input" id="supOwner" name="owner" maxlength="20" value="' + escapeHtml(s.owner || '') + '" placeholder="采购负责人，如：陈国程"></div>' +
           '<div class="form-field"><label for="supSettlement">结算方式</label>' +
             '<input class="text-input" id="supSettlement" name="settlement" list="settlementSuggestions" maxlength="30" value="' + escapeHtml(s.settlement) + '" placeholder="如：月结30天"></div>' +
-          '<div class="form-field"><label for="supArrival">到货周期（天）</label>' +
+          '<div class="form-field"><label for="supArrival">报货在途天数（天）</label>' +
             '<input class="text-input" id="supArrival" name="arrivalDays" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.arrivalDays)) + '" placeholder="如：7"></div>' +
           '<div class="form-field"><label for="supPayment">付款周期（天）</label>' +
             '<input class="text-input" id="supPayment" name="paymentDays" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.paymentDays)) + '" placeholder="如：30"></div>' +
@@ -2176,15 +2515,33 @@
     }
     return '';
   }
+  function supplierFilterRowHtml() {
+    var f = supCols();
+    return '<tr class="col-filter-row">' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'name', f.name, false, '供应商') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterSelectHtml('sup', 'owner', f.owner, ownerFilterOptions('sup'), '负责人') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterSelectHtml('sup', 'pos', ui.suppliers.pos || 'all', posFilterOptions(), '定位') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'varietyCount', f.varietyCount, true, '品种数量') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'amount', f.amount, true, '规模金额（万元）') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'arrivalDays', f.arrivalDays, true, '报货在途天数') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'paymentDays', f.paymentDays, true, '付款周期') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'settlement', f.settlement, false, '结算方式') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'note', f.note, false, '付款依据 / 备注') + '</th>' +
+      '<th scope="col" class="col-filter-cell"></th>' +
+    '</tr>';
+  }
   function supplierTableHtml(list) {
-    if (!list.length) return '<div class="panel"><div class="empty-inline">没有符合筛选条件的供应商。可调整搜索词或定位筛选。</div></div>';
+    var isEmpty = !list.length;
     var st = supplierStats(list);
-    var rows = list.map(function (s) {
+    var rows = isEmpty
+      ? '<tr class="empty-row"><td colspan="10">没有符合筛选条件的供应商。可调整列筛选、搜索词或定位筛选，或点击「清除列筛选」。</td></tr>'
+      : list.map(function (s) {
       var pos = s.positions.length
         ? s.positions.map(function (p) { return '<span class="pos-tag" data-pos="' + escapeHtml(p) + '">' + escapeHtml(p) + '</span>'; }).join('')
         : '<span class="empty-cell">未标注</span>';
       return '<tr>' +
         '<th scope="row" class="col-company"><span class="company-cell">' + escapeHtml(s.name) + '</span></th>' +
+        '<td class="owner-cell">' + (s.owner ? escapeHtml(s.owner) : '<span class="empty-cell">—</span>') + '</td>' +
         '<td><span class="pos-tags">' + pos + '</span></td>' +
         '<td class="num">' + (s.varietyCount == null ? '<span class="empty-cell">—</span>' : fmtNum(s.varietyCount, 0, 0)) + '</td>' +
         '<td class="num">' + (s.amount == null ? '<span class="empty-cell">—</span>' : fmtNum(s.amount, 2, 2)) + '</td>' +
@@ -2198,6 +2555,7 @@
     var totalRow = '<tr class="total-row">' +
       '<td class="col-company">合计 / 平均</td>' +
       '<td>—</td>' +
+      '<td>—</td>' +
       '<td class="num">' + (st.varietySum == null ? '—' : fmtNum(st.varietySum, 0, 0)) + '</td>' +
       '<td class="num">' + (st.amountSum == null ? '—' : fmtNum(st.amountSum, 2, 2)) + '</td>' +
       '<td class="num">' + fmtDays(st.arrivalAvg) + '</td>' +
@@ -2209,20 +2567,21 @@
       '<table class="data-table supplier-table" aria-label="供应商台账">' +
         '<thead><tr>' +
           '<th scope="col" class="col-company">供应商</th>' +
+          '<th scope="col">负责人</th>' +
           '<th scope="col">定位</th>' +
           '<th scope="col" class="num"><span class="th-name">品种数量</span><span class="th-unit">个</span></th>' +
           '<th scope="col" class="num"><span class="th-name">规模金额</span><span class="th-unit">万元</span></th>' +
-          '<th scope="col" class="num"><span class="th-name">到货周期</span><span class="th-unit">天</span></th>' +
+          '<th scope="col" class="num"><span class="th-name">报货在途天数</span><span class="th-unit">天</span></th>' +
           '<th scope="col" class="num"><span class="th-name">付款周期</span><span class="th-unit">天</span></th>' +
           '<th scope="col">结算方式（合同摘要）</th>' +
           '<th scope="col">付款依据 / 备注</th>' +
           '<th scope="col">操作</th>' +
-        '</tr></thead>' +
+        '</tr>' + supplierFilterRowHtml() + '</thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '<tfoot>' + totalRow + '</tfoot>' +
+        (isEmpty ? '' : '<tfoot>' + totalRow + '</tfoot>') +
       '</table>' +
     '</div>' +
-    '<div class="table-footnote"><span>合计 / 平均基于当前显示的 ' + list.length + ' 家供应商；到货周期、付款周期为已填值供应商的简单平均。付款周期中 ' + contractN + ' 家标「合同」为上游合同明确的账期，其余按结算方式估算；悬停「付款周期」「结算方式」可看合同条款要点。</span></div>';
+    '<div class="table-footnote"><span>合计 / 平均基于当前显示的 ' + list.length + ' 家供应商；表头下方每列可筛选（列筛选与上方搜索、定位筛选叠加生效；数值列输入数字精确匹配、最小-最大 或 >=n / <=n）；报货在途天数、付款周期为已填值供应商的简单平均。付款周期中 ' + contractN + ' 家标「合同」为上游合同明确的账期，其余按结算方式估算；悬停「付款周期」「结算方式」可看合同条款要点。</span></div>';
   }
   function renderSuppliers() {
     var root = $('#view-suppliers');
@@ -2230,7 +2589,7 @@
     var all = state.suppliers;
     var hasData = all.length > 0;
     var html = '<div class="view-head">' +
-      '<div><h2 class="view-title">供应商管理</h2><p class="view-sub">维护供应商的到货周期、付款周期、结算方式（含上游合同付款条款）、规模（品种数量、金额）与定位；付款周期旁标注依据（合同 / 估算）；规模为静态档案，可随时修改，所有修改自动保存到本机。</p></div>' +
+      '<div><h2 class="view-title">供应商管理</h2><p class="view-sub">维护供应商的负责人（采购负责人）、报货在途天数、付款周期、结算方式（含上游合同付款条款）、规模（品种数量、金额）与定位；付款周期旁标注依据（合同 / 估算）；规模为静态档案，可随时修改，所有修改自动保存到本机。</p></div>' +
       '<div class="head-actions">' +
         '<button type="button" class="btn" data-action="import-kanban-xlsx" title="选择与《看板数据.xlsx》相同结构的表格（.xlsx），在本机重新计算供应商与品种周转">导入看板表格（.xlsx）</button>' +
         '<button type="button" class="btn" data-action="export-suppliers"' + (hasData ? '' : ' disabled') + '>导出 CSV</button>' +
@@ -2248,8 +2607,8 @@
           '<span class="empty-icon">' + ICON_EMPTY + '</span>' +
           '<h2 class="empty-title">还没有供应商档案</h2>' +
           '<p class="empty-text">' + (seed
-            ? '可一键载入《' + escapeHtml(seed.meta && seed.meta.source ? seed.meta.source : '看板数据.xlsx') + '》的聚合结果（' + fmtNum(seed.suppliers.length, 0, 0) + ' 家供应商：到货周期、付款周期与结算方式（含 ' + fmtNum((seed.meta && seed.meta.contracts && seed.meta.contracts.matchedSuppliers) || 0, 0, 0) + ' 家上游合同付款条款）、品种数量、金额与定位），也可以新增或手工维护。'
-            : '新增第一家供应商，记录到货周期、付款周期、结算方式、规模（品种数量、金额）与定位（大流通、药企、批发、贴牌、乐药）；也可以载入示例数据快速体验。') + '</p>' +
+            ? '可一键载入《' + escapeHtml(seed.meta && seed.meta.source ? seed.meta.source : '看板数据.xlsx') + '》的聚合结果（' + fmtNum(seed.suppliers.length, 0, 0) + ' 家供应商：报货在途天数、付款周期与结算方式（含 ' + fmtNum((seed.meta && seed.meta.contracts && seed.meta.contracts.matchedSuppliers) || 0, 0, 0) + ' 家上游合同付款条款）、品种数量、金额与定位），也可以新增或手工维护。'
+            : '新增第一家供应商，记录报货在途天数、付款周期、结算方式、规模（品种数量、金额）与定位（大流通、药企、批发、贴牌、乐药）；也可以载入示例数据快速体验。') + '</p>' +
           '<div class="empty-actions">' +
             (seed ? '<button type="button" class="btn btn-primary" data-action="load-kanban">载入看板原始数据（' + fmtNum(seed.suppliers.length, 0, 0) + ' 家）</button>' : '') +
             '<button type="button" class="btn' + (seed ? '' : ' btn-primary') + '" data-action="import-kanban-xlsx">导入看板表格（.xlsx）</button>' +
@@ -2271,7 +2630,7 @@
       kpiCardHtml({ main: true, label: '供应商总数', unit: '家', value: String(st.count), foot: '已标注定位 ' + tagged + ' 家' }) +
       kpiCardHtml({ label: '合作品种总数', unit: '个', value: st.varietySum == null ? null : fmtNum(st.varietySum, 0, 0), foot: varietyOwners ? '来自 ' + varietyOwners + ' 家供应商' : '暂无数据' }) +
       kpiCardHtml({ label: '规模金额合计', unit: '万元', value: st.amountSum == null ? null : fmtNum(st.amountSum, 2, 2), foot: amountAvg == null ? '暂无数据' : '家均 ' + fmtNum(amountAvg, 2, 2) + ' 万元' }) +
-      kpiCardHtml({ label: '平均到货周期', unit: '天', value: fmtDays(st.arrivalAvg), foot: rangeFoot(st.arrivalRange) }) +
+      kpiCardHtml({ label: '平均报货在途天数', unit: '天', value: fmtDays(st.arrivalAvg), foot: rangeFoot(st.arrivalRange) }) +
       kpiCardHtml({ label: '平均付款周期', unit: '天', value: fmtDays(st.paymentAvg), foot: st.paymentRange ? ('范围 ' + fmtDays(st.paymentRange.min) + '–' + fmtDays(st.paymentRange.max) + ' 天' + (contractN ? ' · 合同 ' + contractN + ' 家' : '')) : (contractN ? '合同 ' + contractN + ' 家' : '暂无数据') }) +
     '</div>';
 
@@ -2294,9 +2653,11 @@
     }).join('') + '<option value="none"' + (ui.suppliers.pos === 'none' ? ' selected' : '') + '>未标注定位</option>';
 
     html += '<div class="toolbar">' +
-      '<input type="search" class="text-input search-input" id="supplierSearch" placeholder="搜索名称、结算方式、合同条款…" aria-label="搜索供应商" value="' + escapeHtml(ui.suppliers.q) + '">' +
+      '<input type="search" class="text-input search-input" id="supplierSearch" placeholder="搜索名称、负责人、结算方式、合同条款…" aria-label="搜索供应商" value="' + escapeHtml(ui.suppliers.q) + '">' +
       '<select class="text-input" id="supplierPosFilter" aria-label="按定位筛选">' + filterOpts + '</select>' +
       '<span class="entry-count" id="supplierFilterCount" role="status" aria-live="polite"></span>' +
+      '<button type="button" class="btn btn-sm" id="supClearColFilters" data-action="clear-sup-colfilters"' + (supColsActiveCount() ? '' : ' disabled') + '>清除列筛选</button>' +
+      '<span class="hint col-filter-hint">列筛选：文本包含；数值可输入 100、100-500、&gt;=100、&lt;=500</span>' +
     '</div>' +
     '<div id="supplierTableWrap"></div>';
 
@@ -2309,6 +2670,10 @@
     if (wrap) wrap.innerHTML = supplierTableHtml(list);
     var cnt = document.getElementById('supplierFilterCount');
     if (cnt) cnt.textContent = '显示 ' + list.length + ' / ' + state.suppliers.length + ' 家';
+    var ps = document.getElementById('supplierPosFilter');
+    if (ps) ps.value = ui.suppliers.pos || 'all';
+    var cb = document.getElementById('supClearColFilters');
+    if (cb) cb.disabled = !(supColsActiveCount() > 0);
   }
   function openSupplierForm(id) {
     ui.suppliers.formOpen = true;
@@ -2339,7 +2704,7 @@
       return;
     }
     var fields = [
-      ['arrivalDays', 'supArrival', '到货周期'],
+      ['arrivalDays', 'supArrival', '报货在途天数'],
       ['paymentDays', 'supPayment', '付款周期'],
       ['varietyCount', 'supVariety', '品种数量'],
       ['amount', 'supAmount', '规模金额']
@@ -2364,8 +2729,11 @@
     var note = String(noteEl ? noteEl.value : '').trim();
     var contractTerms = String(contractTermsEl ? contractTermsEl.value : '').trim();
     var contractFile = String(contractFileEl ? contractFileEl.value : '').trim();
+    var ownerEl = document.getElementById('supOwner');
+    var owner = String(ownerEl ? ownerEl.value : '').trim().slice(0, 20);
     if (editing) {
       editing.name = name;
+      editing.owner = owner;
       editing.arrivalDays = nums.arrivalDays;
       editing.paymentDays = nums.paymentDays;
       editing.settlement = settlement;
@@ -2377,7 +2745,7 @@
       editing.contractFile = contractFile;
     } else {
       state.suppliers.push({
-        id: uid('sup_'), name: name,
+        id: uid('sup_'), name: name, owner: owner,
         arrivalDays: nums.arrivalDays, paymentDays: nums.paymentDays, settlement: settlement,
         varietyCount: nums.varietyCount, amount: nums.amount, positions: positions, note: note,
         contractTerms: contractTerms, contractFile: contractFile, paymentBasis: 'estimate'
@@ -2396,7 +2764,7 @@
     if (!s) return;
     var ok = await confirmDialog({
       title: '删除供应商',
-      message: '将删除供应商「' + s.name + '」的档案（到货周期、付款周期、结算方式、规模与定位）。此操作无法撤销。',
+      message: '将删除供应商「' + s.name + '」的档案（负责人、报货在途天数、付款周期、结算方式、规模与定位）。此操作无法撤销。',
       confirmLabel: '删除供应商',
       danger: true
     });
@@ -2411,10 +2779,10 @@
     if (!state.suppliers.length) { toast('当前没有可导出的供应商', 'error'); return; }
     var list = filteredSuppliers();
     if (!list.length) { toast('当前筛选条件下没有可导出的供应商', 'error'); return; }
-    var header = ['供应商', '定位', '品种数量(个)', '规模金额(万元)', '到货周期(天)', '付款周期(天)', '付款依据', '结算方式', '合同条款', '合同文件', '备注'];
+    var header = ['供应商', '负责人', '定位', '品种数量(个)', '规模金额(万元)', '报货在途天数(天)', '付款周期(天)', '付款依据', '结算方式', '合同条款', '合同文件', '备注'];
     var rows = list.map(function (s) {
       return [
-        s.name, s.positions.join('、'),
+        s.name, s.owner || '', s.positions.join('、'),
         s.varietyCount == null ? '' : s.varietyCount,
         s.amount == null ? '' : round2(s.amount),
         s.arrivalDays == null ? '' : s.arrivalDays,
@@ -2459,19 +2827,33 @@
   function turnTotalStock(t) { return chStock(t, 'zhongbao') + chStock(t, 'yaoqianshu') + chStock(t, 'store'); }
   function turnSales7(t) { return chSales7(t, 'zhongbao') + chSales7(t, 'yaoqianshu') + chSales7(t, 'store'); }
   function turnSales30(t) { return chSales30(t, 'zhongbao') + chSales30(t, 'yaoqianshu') + chSales30(t, 'store'); }
-  // 周转天数（表格口径 / 用户确认）：
-  //   7 天 = 库存 ÷（7 天销量 ÷ 7 天有效天数），有效天数 = 最近 7 天中该商品有销量的天数（0 天按 7 天）；
-  //   30 天 = 库存 ÷ 30 天销量 × 30（「安全库存(近30天销量)」列，30 天窗口，按 30 天折算日均）。
+  // 周转天数（金额口径 / 用户确认）：
+  //   周转天数 =（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数
+  //   amt = { b: 期初库存金额, e: 期末库存金额, s: 周期销售金额, c: 销售周期天数 }；无金额或无销售时不计算（null）。
+  //   有效天数 eff7 仅用于补货建议的 7 天日均（7 天销量 ÷ 有效天数）。
   function effDaysOf(v) {
     return (typeof v === 'number' && isFinite(v) && v > 0 && v <= 7) ? v : 7;
   }
-  function turnDays7(stock, sales7, eff7) {
-    if (stock == null || sales7 == null || !(sales7 > 0)) return null;
-    return round1(stock / (sales7 / effDaysOf(eff7)));
+  function amtValid(a) { return !!(a && typeof a === 'object'); }
+  function amtAvgOf(a) { return amtValid(a) ? ((a.b || 0) + (a.e || 0)) / 2 : 0; }
+  function amtDailyOf(a) {
+    if (!amtValid(a) || !(a.s > 0) || !(a.c > 0)) return 0;
+    return a.s / a.c;
   }
-  function turnDays30(stock, sales30) {
-    if (stock == null || sales30 == null || !(sales30 > 0)) return null;
-    return round1(stock / sales30 * 30);
+  function turnDaysAmt(a) {
+    var daily = amtDailyOf(a);
+    if (!(daily > 0)) return null;
+    return round1(amtAvgOf(a) / daily);
+  }
+  function amtTitle(a) {
+    if (!amtValid(a)) return '无金额数据（未取得期初/期末库存金额、周期销售金额或进价），无法计算周转天数';
+    var txt = '（期初库存金额 ' + fmtNum(a.b, 2, 2) + ' + 期末库存金额 ' + fmtNum(a.e, 2, 2) + '）÷ 2 = 平均库存金额 ' + fmtNum(amtAvgOf(a), 2, 2) +
+      '；周期销售金额 ' + fmtNum(a.s, 2, 2) + ' 元，销售周期天数 ' + fmtNum(a.c, 0, 0) + ' 天';
+    txt += '；周转天数 = 平均库存金额 ÷ 周期销售金额 × 销售周期天数';
+    return txt;
+  }
+  function fmtWan(v) {
+    return fmtNum((v || 0) / 10000, 2, 2);
   }
   function daily7Of(sales7, eff7) {
     return (sales7 > 0) ? sales7 / effDaysOf(eff7) : 0;
@@ -2490,24 +2872,26 @@
     var s30 = turnSales30(t);
     var daily7 = daily7Of(s7, t.eff7);
     var daily30 = daily30Of(s30);
+    var amt = amtValid(t.amt) ? t.amt : null;
     return {
       stockZb: chStock(t, 'zhongbao'), stockYq: chStock(t, 'yaoqianshu'), stockMd: chStock(t, 'store'),
       stock: stock, s7: s7, s30: s30, eff7: effDaysOf(t.eff7), daily7: daily7, daily30: daily30,
-      days7: turnDays7(stock, s7, t.eff7), days30: turnDays30(stock, s30),
+      amt: amt, avgAmt: amtAvgOf(amt), dailySalesAmt: amtDailyOf(amt), days: turnDaysAmt(amt),
       sug7: suggestByDaily(stock, daily7, targetDays), sug30: suggestByDaily(stock, daily30, targetDays)
     };
   }
   function storeRowTurn(row, targetDays) {
     var daily7 = daily7Of(row.sales7, row.eff7);
     var daily30 = daily30Of(row.sales30);
+    var amt = amtValid(row.amt) ? row.amt : null;
     return {
       stock: row.stock, s7: row.sales7, s30: row.sales30, eff7: effDaysOf(row.eff7), daily7: daily7, daily30: daily30,
-      days7: turnDays7(row.stock, row.sales7, row.eff7), days30: turnDays30(row.stock, row.sales30),
+      amt: amt, avgAmt: amtAvgOf(amt), dailySalesAmt: amtDailyOf(amt), days: turnDaysAmt(amt),
       sug7: suggestByDaily(row.stock, daily7, targetDays), sug30: suggestByDaily(row.stock, daily30, targetDays)
     };
   }
   function storeSummaryRow(store, targetDays) {
-    var out = { store: store, skus: 0, stock: 0, yqStock: 0, s7: 0, s30: 0, sug7: 0, sug30: 0, daily7: 0 };
+    var out = { store: store, skus: 0, stock: 0, yqStock: 0, s7: 0, s30: 0, sug7: 0, sug30: 0, daily7: 0, avgAmt: 0, salesAmt: 0, dailySalesAmt: 0, withAmt: 0 };
     state.turnItems.forEach(function (t) {
       (t.storeDetails || []).forEach(function (d) {
         if (d.store !== store) return;
@@ -2521,19 +2905,31 @@
         out.daily7 += m.daily7;
         out.sug7 += m.sug7;
         out.sug30 += m.sug30;
+        if (m.amt) {
+          out.withAmt += 1;
+          out.avgAmt += m.avgAmt;
+          out.salesAmt += m.amt.s || 0;
+          out.dailySalesAmt += m.dailySalesAmt;
+        }
       });
     });
-    out.days7 = out.daily7 > 0 ? round1(out.stock / out.daily7) : null;
-    out.days30 = turnDays30(out.stock, out.s30);
+    out.days = out.dailySalesAmt > 0 ? round1(out.avgAmt / out.dailySalesAmt) : null;
     return out;
   }
   function itemSearchText(t) {
-    return (t.name + ' ' + (t.spec || '') + ' ' + (t.fac || '') + ' ' + (t.code || '')).toLowerCase();
+    return (t.name + ' ' + (t.spec || '') + ' ' + (t.fac || '') + ' ' + (t.owner || '') + ' ' + (t.code || '')).toLowerCase();
   }
   function filteredTurnItems() {
     var q = String(ui.turnover.q || '').trim().toLowerCase();
-    if (!q) return state.turnItems.slice();
-    return state.turnItems.filter(function (t) { return itemSearchText(t).indexOf(q) >= 0; });
+    var f = turnCols('items');
+    var hasCols = itemColsActive(f);
+    var target = turnTargetDays();
+    if (!q && !hasCols) return state.turnItems.slice();
+    return state.turnItems.filter(function (t) {
+      if (q && itemSearchText(t).indexOf(q) < 0) return false;
+      if (hasCols && !itemColsMatch(t, target, f)) return false;
+      return true;
+    });
   }
   function sortedTurnItems(list, targetDays) {
     var arr = list.slice();
@@ -2550,15 +2946,14 @@
       arr.sort(function (a, b) { return m(b).sug30 - m(a).sug30 || m(b).s30 - m(a).s30; });
     } else if (sort === 'sug7Desc') {
       arr.sort(function (a, b) { return m(b).sug7 - m(a).sug7 || m(b).s7 - m(a).s7; });
-    } else if (sort === 'days30Asc' || sort === 'days30Desc' || sort === 'days7Asc') {
-      var field = sort === 'days7Asc' ? 'days7' : 'days30';
-      var dir = sort === 'days30Desc' ? -1 : 1;
+    } else if (sort === 'turnAsc' || sort === 'turnDesc') {
+      var dir = sort === 'turnDesc' ? -1 : 1;
       arr.sort(function (a, b) {
-        var da = m(a)[field], db = m(b)[field];
-        if (da == null && db == null) return 0;
+        var da = m(a).days, db = m(b).days;
+        if (da == null && db == null) return m(b).s30 - m(a).s30;
         if (da == null) return 1;
         if (db == null) return -1;
-        return dir * (da - db);
+        return dir * (da - db) || m(b).s30 - m(a).s30;
       });
     } else {
       arr.sort(function (a, b) { return m(b).s30 - m(a).s30 || m(b).s7 - m(a).s7 || m(b).stock - m(a).stock; });
@@ -2568,18 +2963,23 @@
   function storeDetailRows() {
     var q = String(ui.turnover.q || '').trim().toLowerCase();
     var storeFilter = ui.turnover.store || 'all';
+    var f = turnCols('storeDetails');
+    var hasCols = storeDetailColsActive(f);
+    var target = turnTargetDays();
     var rows = [];
     state.turnItems.forEach(function (t) {
       if (q && itemSearchText(t).indexOf(q) < 0) return;
       (t.storeDetails || []).forEach(function (d) {
         if (storeFilter !== 'all' && d.store !== storeFilter) return;
         if (!(d.stock > 0) && !(d.sales7 > 0) && !(d.sales30 > 0)) return;
-        rows.push({
-          itemId: t.id, code: t.code || '', name: t.name, spec: t.spec || '', fac: t.fac || '',
+        var row = {
+          itemId: t.id, code: t.code || '', name: t.name, spec: t.spec || '', fac: t.fac || '', owner: t.owner || '',
           arrivalDays: t.arrivalDays, store: d.store,
           stock: d.stock || 0, storeStock: d.storeStock || 0, yqStock: d.yqStock || 0,
-          sales7: d.sales7 || 0, sales30: d.sales30 || 0, eff7: d.eff7
-        });
+          sales7: d.sales7 || 0, sales30: d.sales30 || 0, eff7: d.eff7, amt: d.amt || null
+        };
+        if (hasCols && !storeRowColsMatch(row, target, f)) return;
+        rows.push(row);
       });
     });
     return rows;
@@ -2609,15 +3009,14 @@
       arr.sort(function (a, b) { return m(b).sug30 - m(a).sug30 || b.sales30 - a.sales30; });
     } else if (sort === 'sug7Desc') {
       arr.sort(function (a, b) { return m(b).sug7 - m(a).sug7 || b.sales7 - a.sales7; });
-    } else if (sort === 'days30Asc' || sort === 'days30Desc' || sort === 'days7Asc') {
-      var field = sort === 'days7Asc' ? 'days7' : 'days30';
-      var dir = sort === 'days30Desc' ? -1 : 1;
+    } else if (sort === 'turnAsc' || sort === 'turnDesc') {
+      var dir = sort === 'turnDesc' ? -1 : 1;
       arr.sort(function (a, b) {
-        var da = m(a)[field], db = m(b)[field];
-        if (da == null && db == null) return 0;
+        var da = m(a).days, db = m(b).days;
+        if (da == null && db == null) return b.sales30 - a.sales30;
         if (da == null) return 1;
         if (db == null) return -1;
-        return dir * (da - db);
+        return dir * (da - db) || b.sales30 - a.sales30;
       });
     } else {
       arr.sort(function (a, b) { return b.sales30 - a.sales30 || b.sales7 - a.sales7 || b.stock - a.stock; });
@@ -2625,8 +3024,7 @@
     return arr;
   }
   function turnoverStats(list, targetDays) {
-    var out = { count: list.length, stockZb: 0, stockYq: 0, stockMd: 0, totalStock: 0, sales7: 0, sales30: 0, daily7: 0, daily30: 0, sug7: 0, sug30: 0, sug7n: 0, sug30n: 0, arrival: null, arrivalFilled: 0 };
-    var arrVals = [];
+    var out = { count: list.length, stockZb: 0, stockYq: 0, stockMd: 0, totalStock: 0, sales7: 0, sales30: 0, daily7: 0, daily30: 0, sug7: 0, sug30: 0, sug7n: 0, sug30n: 0, invBegin: 0, invEnd: 0, avgAmt: 0, salesAmt: 0, dailySalesAmt: 0, withAmt: 0 };
     list.forEach(function (t) {
       var m = itemTurnMetrics(t, targetDays);
       out.stockZb += m.stockZb; out.stockYq += m.stockYq; out.stockMd += m.stockMd; out.totalStock += m.stock;
@@ -2634,17 +3032,20 @@
       out.sug7 += m.sug7; out.sug30 += m.sug30;
       if (m.sug7 > 0) out.sug7n++;
       if (m.sug30 > 0) out.sug30n++;
-      if (t.arrivalDays != null && isFinite(t.arrivalDays)) arrVals.push(t.arrivalDays);
+      if (m.amt) {
+        out.withAmt += 1;
+        out.invBegin += m.amt.b || 0;
+        out.invEnd += m.amt.e || 0;
+        out.avgAmt += m.avgAmt;
+        out.salesAmt += m.amt.s || 0;
+        out.dailySalesAmt += m.dailySalesAmt;
+      }
     });
-    out.days7 = out.daily7 > 0 ? round1(out.totalStock / out.daily7) : null;
-    out.days30 = turnDays30(out.totalStock, out.sales30);
-    out.arrival = avgOf(arrVals);
-    out.arrivalFilled = arrVals.length;
+    out.days = out.dailySalesAmt > 0 ? round1(out.avgAmt / out.dailySalesAmt) : null;
     return out;
   }
   function storeDetailStats(rows, targetDays) {
-    var out = { count: rows.length, stock: 0, yqStock: 0, sales7: 0, sales30: 0, daily7: 0, sug7: 0, sug30: 0, sug7n: 0, sug30n: 0, arrival: null, arrivalFilled: 0 };
-    var arrVals = [];
+    var out = { count: rows.length, stock: 0, yqStock: 0, sales7: 0, sales30: 0, daily7: 0, sug7: 0, sug30: 0, sug7n: 0, sug30n: 0, invBegin: 0, invEnd: 0, avgAmt: 0, salesAmt: 0, dailySalesAmt: 0, withAmt: 0 };
     rows.forEach(function (r) {
       var m = storeRowTurn(r, targetDays);
       out.stock += r.stock; out.yqStock += r.yqStock || 0; out.sales7 += r.sales7; out.sales30 += r.sales30;
@@ -2652,12 +3053,16 @@
       out.sug7 += m.sug7; out.sug30 += m.sug30;
       if (m.sug7 > 0) out.sug7n++;
       if (m.sug30 > 0) out.sug30n++;
-      if (r.arrivalDays != null && isFinite(r.arrivalDays)) arrVals.push(r.arrivalDays);
+      if (m.amt) {
+        out.withAmt += 1;
+        out.invBegin += m.amt.b || 0;
+        out.invEnd += m.amt.e || 0;
+        out.avgAmt += m.avgAmt;
+        out.salesAmt += m.amt.s || 0;
+        out.dailySalesAmt += m.dailySalesAmt;
+      }
     });
-    out.days7 = out.daily7 > 0 ? round1(out.stock / out.daily7) : null;
-    out.days30 = turnDays30(out.stock, out.sales30);
-    out.arrival = avgOf(arrVals);
-    out.arrivalFilled = arrVals.length;
+    out.days = out.dailySalesAmt > 0 ? round1(out.avgAmt / out.dailySalesAmt) : null;
     return out;
   }
   function turnFormHtml() {
@@ -2667,16 +3072,17 @@
         if (state.turnItems[i].id === ui.turnover.editingId) { editing = state.turnItems[i]; break; }
       }
     }
-    var t = editing || { name: '', spec: '', fac: '', channels: {}, arrivalDays: null };
+    var t = editing || { name: '', spec: '', fac: '', owner: '', channels: {}, arrivalDays: null, amt: null };
     var zb = chOf(t, 'zhongbao');
     var yq = chOf(t, 'yaoqianshu');
     var md = chOf(t, 'store');
+    var amt = amtValid(t.amt) ? t.amt : { b: null, e: null, s: null, c: null };
     function numField(key, label, value, ph) {
       return '<div class="form-field"><label for="turn_' + key + '">' + label + '</label><input class="text-input" id="turn_' + key + '" name="' + key + '" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(value)) + '" placeholder="' + ph + '"></div>';
     }
     return '<section class="panel form-panel" id="turnFormPanel" aria-label="' + (editing ? '编辑商品' : '新增商品') + '">' +
       '<div class="panel-head"><div><h3 class="panel-title">' + (editing ? '编辑商品 · ' + escapeHtml(editing.name) : '新增商品') + '</h3>' +
-      '<p class="panel-sub">维护中宝、摇钱树库存与 10 家门店的库存、7 天 / 30 天销量，以及门店到货周期；周转天数与补货建议由系统按口径自动计算。带 * 为必填。</p></div></div>' +
+      '<p class="panel-sub">维护中宝、摇钱树库存与 10 家门店的库存、7 天 / 30 天销量，以及金额口径（期初库存金额、期末库存金额、周期销售金额、销售周期天数）与报货在途天数；周转天数与补货建议由系统按口径自动计算。带 * 为必填。</p></div></div>' +
       '<form id="turnForm" class="entity-form" autocomplete="off" novalidate>' +
         '<div class="form-grid">' +
           '<div class="form-field"><label for="turnName">商品名称 <span class="req">*</span></label>' +
@@ -2685,17 +3091,19 @@
             '<input class="text-input" id="turnSpec" name="spec" maxlength="50" value="' + escapeHtml(t.spec) + '" placeholder="如：0.25g×24粒"></div>' +
           '<div class="form-field"><label for="turnFac">厂家（可选）</label>' +
             '<input class="text-input" id="turnFac" name="fac" maxlength="40" value="' + escapeHtml(t.fac || '') + '" placeholder="如：某某制药"></div>' +
+          '<div class="form-field"><label for="turnOwner">负责人（采购负责人）</label>' +
+            '<input class="text-input" id="turnOwner" name="owner" maxlength="20" value="' + escapeHtml(t.owner || '') + '" placeholder="如：陈国程"></div>' +
         '</div>' +
         '<div class="channel-grid">' +
           '<fieldset class="channel-card"><legend>中宝（业务库存）</legend><div class="channel-fields">' + numField('zhongbao_stock', '库存', zb.stock, '数量') + '</div></fieldset>' +
           '<fieldset class="channel-card"><legend>摇钱树（可售库存）</legend><div class="channel-fields">' + numField('yaoqianshu_stock', '库存', yq.stock, '数量') + '</div></fieldset>' +
           '<fieldset class="channel-card"><legend>门店（10 家药房）</legend><div class="channel-fields">' + numField('store_stock', '门店库存', md.stock, '数量') + numField('store_sales7', '7天销量', md.sales7, '数量/7天') + numField('store_sales30', '30天销量', md.sales30, '数量/30天') + '</div></fieldset>' +
         '</div>' +
-        '<div class="form-grid">' +
-          '<div class="form-field narrow"><label for="turnArrival">门店到货周期（天）</label>' +
-            '<input class="text-input" id="turnArrival" name="arrivalDays" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(t.arrivalDays)) + '" placeholder="如：3"></div>' +
+        '<div class="channel-grid">' +
+          '<fieldset class="channel-card"><legend>金额口径（元，可选）</legend><div class="channel-fields">' + numField('amt_b', '期初库存金额', amt.b, '元') + numField('amt_e', '期末库存金额', amt.e, '元') + numField('amt_s', '周期销售金额', amt.s, '元') + numField('amt_c', '销售周期天数', amt.c, '如：30') + '</div></fieldset>' +
+          '<fieldset class="channel-card"><legend>报货</legend><div class="channel-fields">' + numField('arrivalDays', '报货在途天数（天）', t.arrivalDays, '如：3') + '</div></fieldset>' +
         '</div>' +
-        '<p class="hint form-hint">周转天数：按 7 天 = 库存 ÷（7 天销量 ÷ 有效天数），按 30 天 = 库存 ÷ 30 天销量 × 30；补货建议 = max(0, ⌈目标库存天数 × 日均销量 − 库存⌉)。手工维护的商品有效天数按 7 天；修改门店库存或销量后，该商品原有的分门店明细将被清空（汇总口径以手工填写为准）。</p>' +
+        '<p class="hint form-hint">周转天数 =（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数；金额字段留空则不计算周转（显示「—」）；仅填期初或期末之一时按该值作为期初与期末，销售周期天数留空按 30 天。补货建议 = max(0, ⌈目标库存天数 × 日均销量 − 库存⌉)；手工维护的商品有效天数按 7 天。修改门店库存或销量后，该商品原有的分门店明细将被清空（汇总口径以手工填写为准）。</p>' +
         '<div class="form-actions">' +
           '<button type="submit" class="btn btn-primary">' + (editing ? '保存修改' : '添加商品') + '</button>' +
           '<button type="button" class="btn" data-action="turn-cancel">取消</button>' +
@@ -2713,14 +3121,16 @@
     return '<tr>' +
       '<th scope="row" class="col-company turn-name-cell"><span class="turn-name">' + escapeHtml(t.name) + '</span>' +
         (meta.length ? '<span class="turn-meta" title="' + escapeHtml(meta.join(' · ')) + '">' + escapeHtml(meta.join(' · ')) + '</span>' : '') + '</th>' +
+      '<td class="turn-owner-cell">' + (t.owner ? escapeHtml(t.owner) : '<span class="empty-cell">—</span>') + '</td>' +
       '<td class="num group-start">' + fmtNum(m.stockZb, 2, 0) + '</td>' +
       '<td class="num">' + fmtNum(m.stockYq, 2, 0) + '</td>' +
       '<td class="num">' + fmtNum(m.stockMd, 2, 0) + '</td>' +
       '<td class="num cell-strong">' + fmtNum(m.stock, 2, 0) + '</td>' +
       '<td class="num group-start">' + fmtNum(m.s7, 2, 0) + '</td>' +
       '<td class="num">' + fmtNum(m.s30, 2, 0) + '</td>' +
-      '<td class="num group-start turn-days">' + fmtDays(m.days7) + '</td>' +
-      '<td class="num turn-days">' + fmtDays(m.days30) + '</td>' +
+      '<td class="num group-start">' + (m.amt ? fmtWan(m.avgAmt) : '—') + '</td>' +
+      '<td class="num">' + (m.amt ? fmtWan(m.amt.s) : '—') + '</td>' +
+      '<td class="num turn-days" title="' + escapeHtml(amtTitle(m.amt)) + '">' + fmtDays(m.days) + '</td>' +
       '<td class="num group-start' + (m.sug7 > 0 ? ' sug-pos' : '') + '">' + fmtNum(m.sug7, 0, 0) + '</td>' +
       '<td class="num' + (m.sug30 > 0 ? ' sug-pos' : '') + '">' + fmtNum(m.sug30, 0, 0) + '</td>' +
       '<td class="action-cell"><button type="button" class="btn btn-sm" data-action="turn-edit" data-id="' + escapeHtml(t.id) + '">编辑</button> <button type="button" class="btn btn-sm btn-danger" data-action="turn-delete" data-id="' + escapeHtml(t.id) + '">删除</button></td>' +
@@ -2736,8 +3146,27 @@
       '</div>' +
     '</div>';
   }
+  function turnItemsFilterRowHtml() {
+    var f = turnCols('items');
+    return '<tr class="col-filter-row">' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('items', 'name', f.name, false, '商品') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterSelectHtml('items', 'owner', f.owner, ownerFilterOptions('items'), '负责人') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('items', 'stockZb', f.stockZb, true, '中宝业务库存') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('items', 'stockYq', f.stockYq, true, '摇钱树可售库存') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('items', 'stockMd', f.stockMd, true, '门店剩余可用') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('items', 'totalStock', f.totalStock, true, '总库存') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('items', 'sales7', f.sales7, true, '7 天销量') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('items', 'sales30', f.sales30, true, '30 天销量') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('items', 'avgAmt', f.avgAmt, true, '平均库存金额（万元）') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('items', 'salesAmt', f.salesAmt, true, '周期销售金额（万元）') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('items', 'days', f.days, true, '周转天数') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('items', 'sug7', f.sug7, true, '补货建议（按 7 天）') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('items', 'sug30', f.sug30, true, '补货建议（按 30 天）') + '</th>' +
+      '<th scope="col" class="col-filter-cell"></th>' +
+    '</tr>';
+  }
   function turnItemsTableHtml(list, target) {
-    if (!list.length) return '<div class="panel"><div class="empty-inline">没有符合搜索条件的商品。可调整搜索词或排序方式。</div></div>';
+    var isEmpty = !list.length;
     var st = turnoverStats(list, target);
     var total = list.length;
     var pages = Math.max(1, Math.ceil(total / TURN_PAGE_SIZE));
@@ -2746,44 +3175,50 @@
     var page = ui.turnover.page;
     var start = (page - 1) * TURN_PAGE_SIZE;
     var pageList = list.slice(start, start + TURN_PAGE_SIZE);
-    var rows = pageList.map(function (t) { return turnItemRowHtml(t, target); }).join('');
+    var rows = isEmpty
+      ? '<tr class="empty-row"><td colspan="14">没有符合筛选条件的商品。可调整列筛选、搜索词或排序方式，或点击「清除列筛选」。</td></tr>'
+      : pageList.map(function (t) { return turnItemRowHtml(t, target); }).join('');
     var head = '<thead>' +
         '<tr class="group-row">' +
           '<th scope="col" rowspan="2" class="col-company">商品</th>' +
+          '<th scope="col" rowspan="2" class="turn-owner-head" title="采购负责人（取自对码表「采购负责人」）">负责人</th>' +
           '<th scope="colgroup" colspan="4" class="group-head group-start">库存</th>' +
           '<th scope="colgroup" colspan="2" class="group-head group-start">10 家药房门店销量（汇总）</th>' +
-          '<th scope="colgroup" colspan="2" class="group-head group-start">周转天数（天）</th>' +
+          '<th scope="colgroup" colspan="3" class="group-head group-start">金额口径（万元）与周转</th>' +
           '<th scope="colgroup" colspan="2" class="group-head group-start">补货建议（件）</th>' +
           '<th scope="col" rowspan="2">操作</th>' +
         '</tr>' +
         '<tr class="sub-row">' +
           '<th scope="col" class="num group-start">中宝业务库存</th><th scope="col" class="num">摇钱树可售库存</th><th scope="col" class="num">门店剩余可用</th><th scope="col" class="num">总库存</th>' +
           '<th scope="col" class="num group-start">7 天</th><th scope="col" class="num">30 天</th>' +
-          '<th scope="col" class="num group-start">按 7 天</th><th scope="col" class="num">按 30 天</th>' +
+          '<th scope="col" class="num group-start">平均库存金额</th><th scope="col" class="num">周期销售金额</th><th scope="col" class="num" title="周转天数 =（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数">周转天数（天）</th>' +
           '<th scope="col" class="num group-start">按 7 天</th><th scope="col" class="num">按 30 天</th>' +
         '</tr>' +
+        turnItemsFilterRowHtml() +
       '</thead>';
     var totalRow = '<tr class="total-row">' +
         '<td class="col-company">合计</td>' +
+        '<td></td>' +
         '<td class="num group-start">' + fmtNum(st.stockZb, 2, 0) + '</td>' +
         '<td class="num">' + fmtNum(st.stockYq, 2, 0) + '</td>' +
         '<td class="num">' + fmtNum(st.stockMd, 2, 0) + '</td>' +
         '<td class="num cell-strong">' + fmtNum(st.totalStock, 2, 0) + '</td>' +
         '<td class="num group-start">' + fmtNum(st.sales7, 2, 0) + '</td>' +
         '<td class="num">' + fmtNum(st.sales30, 2, 0) + '</td>' +
-        '<td class="num group-start">' + fmtDays(st.days7) + '</td>' +
-        '<td class="num">' + fmtDays(st.days30) + '</td>' +
+        '<td class="num group-start">' + fmtWan(st.avgAmt) + '</td>' +
+        '<td class="num">' + fmtWan(st.salesAmt) + '</td>' +
+        '<td class="num turn-days" title="' + escapeHtml('基于 ' + st.withAmt + ' 个有金额数据的商品加权：Σ 平均库存金额 ÷ Σ（周期销售金额 ÷ 销售周期天数）') + '">' + fmtDays(st.days) + '</td>' +
         '<td class="num group-start">' + fmtNum(st.sug7, 0, 0) + '</td>' +
         '<td class="num">' + fmtNum(st.sug30, 0, 0) + '</td>' +
         '<td></td>' +
       '</tr>';
-    return turnPagerHtml(start, total, page, pages, '商品分页') +
+    return (isEmpty ? '' : turnPagerHtml(start, total, page, pages, '商品分页')) +
       '<div class="table-scroll" role="region" aria-label="商品维度汇总表" tabindex="0">' +
       '<table class="data-table turn-table" aria-label="商品维度汇总表">' + head +
         '<tbody>' + rows + '</tbody>' +
-        '<tfoot>' + totalRow + '</tfoot>' +
+        (isEmpty ? '' : '<tfoot>' + totalRow + '</tfoot>') +
       '</table></div>' +
-      '<div class="table-footnote"><span>合计 / 平均基于当前筛选的 ' + fmtNum(total, 0, 0) + ' 个商品：库存与销量求和；周转天数：7 天 = 合计总库存 ÷ 合计 7 天有效日均（各商品 7 天销量 ÷ 有效天数，有效天数 = 最近 7 天有销量的天数，0 天按 7 天），30 天 = 合计总库存 ÷ 合计 30 天销量 × 30（汇总渠道「安全库存(近30天销量)」列）；销量取 10 家药房「发货渠道 = 汇总」（= 仓库 + 门店）；补货建议按目标库存 ' + target + ' 天逐商品计算后求和（7 天日均 = 有效日均，30 天日均 = 30 天销量 ÷ 30）；无销量时不计算周转（显示「—」）。</span></div>';
+      '<div class="table-footnote"><span>列筛选：表头下方每列可筛选（与上方搜索叠加；文本为包含匹配；数值支持 数字、最小-最大、&gt;=n、&lt;=n、&gt;n、&lt;n；无值行不命中数值范围）。合计 / 平均基于当前筛选的 ' + fmtNum(total, 0, 0) + ' 个商品：库存与销量求和；<strong>负责人（采购负责人）</strong>取自对码表（「对码关系」/「中宝睿择对码表和负责人」）的「采购负责人」，按 睿择编码 → 中宝编码 → 乐药编码 匹配商品，未收录的商品显示「—」，可在「编辑」中维护；<strong>周转天数 =（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数</strong>，合计行 / KPI 按销售金额日均加权：Σ 平均库存金额 ÷ Σ（周期销售金额 ÷ 销售周期天数）；平均库存金额、周期销售金额以万元显示（悬停「周转天数」看单商品的期初 / 期末 / 周期销售金额）；仅 ' + fmtNum(st.withAmt, 0, 0) + ' 个商品有金额数据（无金额或无周期销售金额时显示「—」）；销量取 10 家药房「发货渠道 = 汇总」（= 仓库 + 门店）；补货建议按目标库存 ' + target + ' 天逐商品计算后求和（7 天日均 = 7 天销量 ÷ 有效天数，30 天日均 = 30 天销量 ÷ 30）。</span></div>';
   }
   function storeDetailRowHtml(r, target) {
     var m = storeRowTurn(r, target);
@@ -2795,17 +3230,31 @@
       '<td class="turn-store-cell">' + escapeHtml(r.store) + '</td>' +
       '<th scope="row" class="turn-name-cell"><span class="turn-name">' + escapeHtml(r.name) + '</span>' +
         (meta.length ? '<span class="turn-meta" title="' + escapeHtml(meta.join(' · ')) + '">' + escapeHtml(meta.join(' · ')) + '</span>' : '') + '</th>' +
+      '<td class="turn-owner-cell">' + (r.owner ? escapeHtml(r.owner) : '<span class="empty-cell">—</span>') + '</td>' +
       '<td class="num group-start"' + (r.yqStock > 0 ? ' title="' + escapeHtml('门店剩余可用 ' + fmtNum(r.storeStock, 2, 0) + ' + 摇钱树可售 ' + fmtNum(r.yqStock, 2, 0)) + '"' : '') + '>' + fmtNum(r.stock, 2, 0) + '</td>' +
       '<td class="num group-start">' + fmtNum(r.sales7, 2, 0) + '</td>' +
       '<td class="num">' + fmtNum(r.sales30, 2, 0) + '</td>' +
-      '<td class="num group-start turn-days">' + fmtDays(m.days7) + '</td>' +
-      '<td class="num turn-days">' + fmtDays(m.days30) + '</td>' +
+      '<td class="num group-start turn-days" title="' + escapeHtml(amtTitle(m.amt)) + '">' + fmtDays(m.days) + '</td>' +
       '<td class="num group-start' + (m.sug7 > 0 ? ' sug-pos' : '') + '">' + fmtNum(m.sug7, 0, 0) + '</td>' +
       '<td class="num' + (m.sug30 > 0 ? ' sug-pos' : '') + '">' + fmtNum(m.sug30, 0, 0) + '</td>' +
     '</tr>';
   }
+  function storeDetailFilterRowHtml() {
+    var f = turnCols('storeDetails');
+    return '<tr class="col-filter-row">' +
+      '<th scope="col" class="col-filter-cell">' + colFilterSelectHtml('storeDetails', 'store', ui.turnover.store || 'all', storeFilterOptions(), '门店') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('storeDetails', 'name', f.name, false, '商品') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterSelectHtml('storeDetails', 'owner', f.owner, ownerFilterOptions('items'), '负责人') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('storeDetails', 'stock', f.stock, true, '门店库存') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('storeDetails', 'sales7', f.sales7, true, '7 天销量') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('storeDetails', 'sales30', f.sales30, true, '30 天销量') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('storeDetails', 'days', f.days, true, '周转天数') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('storeDetails', 'sug7', f.sug7, true, '补货 7 天') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('storeDetails', 'sug30', f.sug30, true, '补货 30 天') + '</th>' +
+    '</tr>';
+  }
   function storeDetailTableHtml(rows, target) {
-    if (!rows.length) return '<div class="panel"><div class="empty-inline">没有符合筛选条件的门店品种明细。可调整门店、搜索词或排序方式。</div></div>';
+    var isEmpty = !rows.length;
     var st = storeDetailStats(rows, target);
     var total = rows.length;
     var pages = Math.max(1, Math.ceil(total / TURN_PAGE_SIZE));
@@ -2814,50 +3263,65 @@
     var page = ui.turnover.page;
     var start = (page - 1) * TURN_PAGE_SIZE;
     var pageList = rows.slice(start, start + TURN_PAGE_SIZE);
-    var body = pageList.map(function (r) { return storeDetailRowHtml(r, target); }).join('');
+    var body = isEmpty
+      ? '<tr class="empty-row"><td colspan="9">没有符合筛选条件的门店品种明细。可调整门店、列筛选或搜索词，或点击「清除列筛选」。</td></tr>'
+      : pageList.map(function (r) { return storeDetailRowHtml(r, target); }).join('');
     var head = '<thead><tr>' +
         '<th scope="col" class="turn-store-head">门店</th>' +
         '<th scope="col" class="turn-name-head">商品</th>' +
+        '<th scope="col" class="turn-owner-head" title="采购负责人（取自对码表「采购负责人」）">负责人</th>' +
         '<th scope="col" class="num group-start" title="门店库存 = 该门店剩余可用库存 + 摇钱树表按「门店名称」归属到该门店的可售库存">门店库存</th>' +
         '<th scope="col" class="num group-start">7 天销量</th>' +
         '<th scope="col" class="num">30 天销量</th>' +
-        '<th scope="col" class="num group-start">周转 7 天</th>' +
-        '<th scope="col" class="num">周转 30 天</th>' +
+        '<th scope="col" class="num group-start" title="周转天数 =（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数">周转天数</th>' +
         '<th scope="col" class="num group-start">补货 7 天</th>' +
         '<th scope="col" class="num">补货 30 天</th>' +
-      '</tr></thead>';
+      '</tr>' + storeDetailFilterRowHtml() + '</thead>';
     var totalRow = '<tr class="total-row">' +
         '<td class="turn-store-cell">合计</td>' +
         '<td class="turn-name-cell">' + fmtNum(total, 0, 0) + ' 条明细</td>' +
+        '<td></td>' +
         '<td class="num group-start"' + (st.yqStock > 0 ? ' title="' + escapeHtml('其中摇钱树可售 ' + fmtNum(st.yqStock, 2, 0)) + '"' : '') + '>' + fmtNum(st.stock, 2, 0) + '</td>' +
         '<td class="num group-start">' + fmtNum(st.sales7, 2, 0) + '</td>' +
         '<td class="num">' + fmtNum(st.sales30, 2, 0) + '</td>' +
-        '<td class="num group-start">' + fmtDays(st.days7) + '</td>' +
-        '<td class="num">' + fmtDays(st.days30) + '</td>' +
+        '<td class="num group-start turn-days" title="' + escapeHtml('基于 ' + st.withAmt + ' 条有金额数据的明细加权：Σ 平均库存金额 ÷ Σ（周期销售金额 ÷ 销售周期天数）') + '">' + fmtDays(st.days) + '</td>' +
         '<td class="num group-start">' + fmtNum(st.sug7, 0, 0) + '</td>' +
         '<td class="num">' + fmtNum(st.sug30, 0, 0) + '</td>' +
       '</tr>';
-    return turnPagerHtml(start, total, page, pages, '门店品种明细分页') +
+    return (isEmpty ? '' : turnPagerHtml(start, total, page, pages, '门店品种明细分页')) +
       '<div class="table-scroll" role="region" aria-label="分门店品种明细表" tabindex="0">' +
       '<table class="data-table turn-table turn-detail-table" aria-label="分门店品种明细表">' + head +
         '<tbody>' + body + '</tbody>' +
-        '<tfoot>' + totalRow + '</tfoot>' +
+        (isEmpty ? '' : '<tfoot>' + totalRow + '</tfoot>') +
       '</table></div>' +
-      '<div class="table-footnote"><span>分门店品种明细基于当前筛选的 ' + fmtNum(total, 0, 0) + ' 条记录：<strong>门店库存 = 该门店「发货渠道 = 门店」剩余可用库存 + 摇钱树表按「门店名称」归属到该门店的「可售库存」</strong>（悬停「门店库存」看两部分拆分）；周转天数：7 天 = 该门店库存 ÷（该门店 7 天销量 ÷ 该门店该商品的有效天数，有效天数 = 最近 7 天有销量的天数，0 天按 7 天），30 天 = 该门店库存 ÷ 该门店 30 天销量 × 30（「发货渠道 = 汇总」的「安全库存(近30天销量)」列）；补货建议按目标库存 ' + target + ' 天逐店逐商品计算（使用含摇钱树后的门店库存）；仅统计 10 家指定药房「发货渠道 = 汇总」有销量或「发货渠道 = 门店」/ 摇钱树有库存的记录。</span></div>';
+      '<div class="table-footnote"><span>列筛选：表头下方每列可筛选（门店 / 负责人为下拉，文本为包含匹配，数值支持 数字、最小-最大、&gt;=n、&lt;=n；与上方搜索、门店筛选叠加）。分门店品种明细基于当前筛选的 ' + fmtNum(total, 0, 0) + ' 条记录：<strong>门店库存 = 该门店「发货渠道 = 门店」剩余可用库存 + 摇钱树表按「门店名称」归属到该门店的「可售库存」</strong>（悬停「门店库存」看两部分拆分）；<strong>负责人（采购负责人）</strong>取自对码表「采购负责人」，按商品 睿择编码 → 中宝编码 → 乐药编码 匹配（未收录显示「—」）；<strong>周转天数 =（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数</strong>（门店级金额：表格 10 家药房「发货渠道 = 汇总」行的金额列，缺失时按进价折算），合计行按销售金额日均加权；仅 ' + fmtNum(st.withAmt, 0, 0) + ' 条明细有金额数据（悬停「周转天数」看单条明细的金额构成，无金额或无销售时显示「—」）；补货建议按目标库存 ' + target + ' 天逐店逐商品计算（使用含摇钱树后的门店库存）；仅统计 10 家指定药房「发货渠道 = 汇总」有销量或「发货渠道 = 门店」/ 摇钱树有库存的记录。</span></div>';
+  }
+  function storesFilterRowHtml() {
+    var f = turnCols('stores');
+    return '<tr class="col-filter-row">' +
+      '<th scope="col" class="col-filter-cell">' + colFilterSelectHtml('stores', 'store', f.store, storeFilterOptions(), '门店') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('stores', 'skus', f.skus, true, '品种数') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('stores', 'stock', f.stock, true, '门店库存') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('stores', 's7', f.s7, true, '7 天销量') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('stores', 's30', f.s30, true, '30 天销量') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('stores', 'days', f.days, true, '周转天数') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('stores', 'sug7', f.sug7, true, '补货 7 天') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('stores', 'sug30', f.sug30, true, '补货 30 天') + '</th>' +
+    '</tr>';
   }
   function storesTableHtml(rows, target) {
-    if (!rows.length) return '<div class="panel"><div class="empty-inline">暂无分门店数据。分门店明细来自看板的 10 家药房门店数据。</div></div>';
-    var total = { skus: 0, stock: 0, yqStock: 0, s7: 0, s30: 0, sug7: 0, sug30: 0, daily7: 0 };
-    rows.forEach(function (r) { total.skus += r.skus; total.stock += r.stock; total.yqStock += r.yqStock || 0; total.s7 += r.s7; total.s30 += r.s30; total.sug7 += r.sug7; total.sug30 += r.sug30; total.daily7 += r.daily7 || 0; });
-    var body = rows.map(function (r) {
+    var isEmpty = !rows.length;
+    var total = { skus: 0, stock: 0, yqStock: 0, s7: 0, s30: 0, sug7: 0, sug30: 0, daily7: 0, avgAmt: 0, salesAmt: 0, dailySalesAmt: 0, withAmt: 0 };
+    rows.forEach(function (r) { total.skus += r.skus; total.stock += r.stock; total.yqStock += r.yqStock || 0; total.s7 += r.s7; total.s30 += r.s30; total.sug7 += r.sug7; total.sug30 += r.sug30; total.daily7 += r.daily7 || 0; total.avgAmt += r.avgAmt || 0; total.salesAmt += r.salesAmt || 0; total.dailySalesAmt += r.dailySalesAmt || 0; total.withAmt += r.withAmt || 0; });
+    total.days = total.dailySalesAmt > 0 ? round1(total.avgAmt / total.dailySalesAmt) : null;
+    var body = isEmpty ? '<tr class="empty-row"><td colspan="8">没有符合筛选条件的门店。可调整门店或列筛选，或点击「清除列筛选」。</td></tr>' : rows.map(function (r) {
       return '<tr>' +
         '<th scope="row" class="col-company">' + escapeHtml(r.store) + '</th>' +
         '<td class="num group-start">' + fmtNum(r.skus, 0, 0) + '</td>' +
         '<td class="num"' + (r.yqStock > 0 ? ' title="' + escapeHtml('门店库存 ' + fmtNum(r.stock, 2, 0) + ' = 门店剩余可用 ' + fmtNum(r.stock - r.yqStock, 2, 0) + ' + 摇钱树可售 ' + fmtNum(r.yqStock, 2, 0)) + '"' : '') + '>' + fmtNum(r.stock, 2, 0) + '</td>' +
         '<td class="num group-start">' + fmtNum(r.s7, 2, 0) + '</td>' +
         '<td class="num">' + fmtNum(r.s30, 2, 0) + '</td>' +
-        '<td class="num group-start turn-days">' + fmtDays(r.days7) + '</td>' +
-        '<td class="num turn-days">' + fmtDays(r.days30) + '</td>' +
+        '<td class="num group-start turn-days" title="' + escapeHtml('基于 ' + (r.withAmt || 0) + ' 个有金额数据的商品加权：Σ 平均库存金额 ' + fmtNum(r.avgAmt || 0, 2, 2) + ' 元 ÷ Σ（周期销售金额 ÷ 销售周期天数）；周期销售金额 ' + fmtNum(r.salesAmt || 0, 2, 2) + ' 元') + '">' + fmtDays(r.days) + '</td>' +
         '<td class="num group-start">' + fmtNum(r.sug7, 0, 0) + '</td>' +
         '<td class="num">' + fmtNum(r.sug30, 0, 0) + '</td>' +
       '</tr>';
@@ -2868,8 +3332,7 @@
         '<td class="num"' + (total.yqStock > 0 ? ' title="' + escapeHtml('其中摇钱树可售 ' + fmtNum(total.yqStock, 2, 0)) + '"' : '') + '>' + fmtNum(total.stock, 2, 0) + '</td>' +
         '<td class="num group-start">' + fmtNum(total.s7, 2, 0) + '</td>' +
         '<td class="num">' + fmtNum(total.s30, 2, 0) + '</td>' +
-        '<td class="num group-start turn-days">' + fmtDays(total.daily7 > 0 ? round1(total.stock / total.daily7) : null) + '</td>' +
-        '<td class="num turn-days">' + fmtDays(turnDays30(total.stock, total.s30)) + '</td>' +
+        '<td class="num group-start turn-days" title="' + escapeHtml('基于 ' + total.withAmt + ' 个有金额数据的商品加权：Σ 平均库存金额 ÷ Σ（周期销售金额 ÷ 销售周期天数）') + '">' + fmtDays(total.days) + '</td>' +
         '<td class="num group-start">' + fmtNum(total.sug7, 0, 0) + '</td>' +
         '<td class="num">' + fmtNum(total.sug30, 0, 0) + '</td>' +
       '</tr>';
@@ -2879,17 +3342,16 @@
         '<th scope="col" class="num" title="门店库存 = 该门店剩余可用库存 + 摇钱树表按「门店名称」归属到该门店的可售库存">门店库存</th>' +
         '<th scope="col" class="num group-start">7 天销量</th>' +
         '<th scope="col" class="num">30 天销量</th>' +
-        '<th scope="col" class="num group-start">周转 7 天</th>' +
-        '<th scope="col" class="num">周转 30 天</th>' +
+        '<th scope="col" class="num group-start" title="周转天数 =（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数">周转天数</th>' +
         '<th scope="col" class="num group-start">补货 7 天</th>' +
         '<th scope="col" class="num">补货 30 天</th>' +
-      '</tr></thead>';
+      '</tr>' + storesFilterRowHtml() + '</thead>';
     return '<div class="table-scroll" role="region" aria-label="门店汇总表" tabindex="0">' +
       '<table class="data-table turn-table turn-stores-table" aria-label="门店汇总表">' + head +
         '<tbody>' + body + '</tbody>' +
-        '<tfoot>' + totalRow + '</tfoot>' +
+        (isEmpty ? '' : '<tfoot>' + totalRow + '</tfoot>') +
       '</table></div>' +
-      '<div class="table-footnote"><span>按 10 家指定药房门店汇总：<strong>门店库存 = 该门店「发货渠道 = 门店」剩余可用库存合计 + 摇钱树表按「门店名称」归属到该门店的「可售库存」合计</strong>（悬停「门店库存」看拆分）；周转天数：7 天 = 门店库存合计 ÷ 门店内各商品有效日均之和（各商品 7 天销量 ÷ 有效天数），30 天 = 门店库存合计 ÷ 门店 30 天销量合计 × 30（「发货渠道 = 汇总」的「安全库存(近30天销量)」列）；补货建议为门店内各商品补货建议之和（目标库存 ' + target + ' 天，使用含摇钱树后的门店库存）。</span></div>';
+      '<div class="table-footnote"><span>列筛选：表头下方每列可筛选（门店为下拉，数值支持 数字、最小-最大、&gt;=n、&lt;=n；合计行基于当前筛选的门店）。按 10 家指定药房门店汇总：<strong>门店库存 = 该门店「发货渠道 = 门店」剩余可用库存合计 + 摇钱树表按「门店名称」归属到该门店的「可售库存」合计</strong>（悬停「门店库存」看拆分）；<strong>周转天数 =（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数</strong>（门店级金额，合计 / 各行按门店内各商品的销售金额日均加权：Σ 平均库存金额 ÷ Σ（周期销售金额 ÷ 销售周期天数）；悬停「周转天数」看平均库存金额与周期销售金额）；补货建议为门店内各商品补货建议之和（目标库存 ' + target + ' 天，使用含摇钱树后的门店库存）。</span></div>';
   }
   function renderTurnover() {
     var root = $('#view-turnover');
@@ -2901,7 +3363,7 @@
     if (!TURN_SUBS.some(function (s) { return s.key === sub; })) sub = 'items';
 
     var html = '<div class="view-head">' +
-      '<div><h2 class="view-title">品种周转</h2><p class="view-sub">库存 = 中宝业务库存 + 摇钱树可售库存 + 10 家药房门店剩余可用库存（摇钱树可售库存按「门店名称」并入分门店明细与门店汇总的门店库存）；销量取 10 家药房门店的 7 天 / 30 天销量（「发货渠道 = 汇总」= 仓库 + 门店，每个门店的销量汇总；「安全库存」两列）。7 天周转按有效天数（最近 7 天有销量的天数）折算日均，30 天周转 = 库存 ÷ 30 天销量 × 30；并按两个口径给出补货建议。</p></div>' +
+      '<div><h2 class="view-title">品种周转</h2><p class="view-sub">库存 = 中宝业务库存 + 摇钱树可售库存 + 10 家药房门店剩余可用库存（摇钱树可售库存按「门店名称」并入分门店明细与门店汇总的门店库存）；销量取 10 家药房门店的 7 天 / 30 天销量（「发货渠道 = 汇总」= 仓库 + 门店；「安全库存」两列）。<strong>周转天数 =（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数</strong>（表格新增金额列，缺列时按成本价折算）；补货建议按 7 天 / 30 天销量给出。</p></div>' +
       '<div class="head-actions">' +
         '<button type="button" class="btn" data-action="import-kanban-xlsx" title="选择与《看板数据.xlsx》相同结构的表格（.xlsx），在本机重新计算供应商与品种周转">导入看板表格（.xlsx）</button>' +
         '<button type="button" class="btn" data-action="export-turnover"' + (hasData ? '' : ' disabled') + '>导出当前视图 CSV</button>' +
@@ -2919,8 +3381,8 @@
           '<span class="empty-icon">' + ICON_EMPTY + '</span>' +
           '<h2 class="empty-title">还没有品种周转记录</h2>' +
           '<p class="empty-text">' + (seed
-            ? '可一键载入《' + escapeHtml(seed.meta && seed.meta.source ? seed.meta.source : '看板数据.xlsx') + '》的聚合结果（' + fmtNum(seed.turnItems.length, 0, 0) + ' 个商品：中宝业务库存、摇钱树可售库存与 10 家药房门店剩余可用库存，摇钱树可售库存按门店名称并入分门店门店库存；按 7 天 / 30 天销量计算周转天数与补货建议，并含分门店品种明细），也可以新增或手工维护。'
-            : '新增第一个商品，记录中宝、摇钱树库存与 10 家门店的库存、7 天 / 30 天销量；也可以载入示例数据快速体验。') + '</p>' +
+            ? '可一键载入《' + escapeHtml(seed.meta && seed.meta.source ? seed.meta.source : '看板数据.xlsx') + '》的聚合结果（' + fmtNum(seed.turnItems.length, 0, 0) + ' 个商品：中宝业务库存、摇钱树可售库存与 10 家药房门店剩余可用库存，摇钱树可售库存按门店名称并入分门店门店库存；按金额口径（（期初 + 期末）÷ 2 ÷ 周期销售金额 × 销售周期天数）计算周转天数，并按 7 天 / 30 天销量给出补货建议，含分门店品种明细），也可以新增或手工维护。'
+            : '新增第一个商品，记录中宝、摇钱树库存与 10 家门店的库存、7 天 / 30 天销量和金额口径字段（期初库存金额、期末库存金额、周期销售金额、销售周期天数）；也可以载入示例数据快速体验。') + '</p>' +
           '<div class="empty-actions">' +
             (seed ? '<button type="button" class="btn btn-primary" data-action="load-kanban">载入看板原始数据（' + fmtNum(seed.turnItems.length, 0, 0) + ' 个商品）</button>' : '') +
             '<button type="button" class="btn' + (seed ? '' : ' btn-primary') + '" data-action="import-kanban-xlsx">导入看板表格（.xlsx）</button>' +
@@ -2936,8 +3398,8 @@
     var st = turnoverStats(all, target);
     html += '<div class="kpi-grid">' +
       kpiCardHtml({ main: true, label: '总库存', unit: '件', value: fmtNum(st.totalStock, 0, 0), foot: '<span title="中宝 ' + fmtNum(st.stockZb, 0, 0) + ' 件 · 摇钱树 ' + fmtNum(st.stockYq, 0, 0) + ' 件 · 门店 ' + fmtNum(st.stockMd, 0, 0) + ' 件">中宝 ' + fmtNum(st.stockZb / 10000, 1, 1) + ' 万 · 摇钱树 ' + fmtNum(st.stockYq / 10000, 1, 1) + ' 万<br>门店 ' + fmtNum(st.stockMd / 10000, 1, 1) + ' 万</span>' }) +
-      kpiCardHtml({ label: '7 天周转', unit: '天', value: fmtDays(st.days7), foot: '7 天销量 ' + fmtNum(st.sales7, 0, 0) + ' 件' }) +
-      kpiCardHtml({ label: '30 天周转', unit: '天', value: fmtDays(st.days30), foot: '30 天销量 ' + fmtNum(st.sales30, 0, 0) + ' 件' }) +
+      kpiCardHtml({ label: '平均库存金额', unit: '万元', value: fmtWan(st.avgAmt), foot: '期初 ' + fmtWan(st.invBegin) + ' 万 · 期末 ' + fmtWan(st.invEnd) + ' 万' }) +
+      kpiCardHtml({ label: '周转天数', unit: '天', value: fmtDays(st.days), foot: '周期销售 ' + fmtWan(st.salesAmt) + ' 万 · ' + fmtNum(st.withAmt, 0, 0) + '/' + fmtNum(st.count, 0, 0) + ' 个商品有金额' }) +
       kpiCardHtml({ label: '补货建议 · 按 7 天销量', unit: '件', value: fmtNum(st.sug7, 0, 0), foot: '需补货 ' + fmtNum(st.sug7n, 0, 0) + ' 个 · 目标 ' + target + ' 天' }) +
       kpiCardHtml({ label: '补货建议 · 按 30 天销量', unit: '件', value: fmtNum(st.sug30, 0, 0), foot: '需补货 ' + fmtNum(st.sug30n, 0, 0) + ' 个 · 目标 ' + target + ' 天' }) +
     '</div>';
@@ -2950,7 +3412,7 @@
         '<label class="control-label" for="turnTargetDays">补货目标库存天数</label>' +
         '<input type="number" class="text-input num-input" id="turnTargetDays" min="1" max="365" step="1" inputmode="numeric" value="' + target + '" aria-label="补货目标库存天数（天）">' +
         '<span class="control-unit">天</span>' +
-        '<span class="hint control-hint">补货建议 = max(0, ⌈目标天数 × 日均销量 − 库存⌉)：按 7 天的日均 = 7 天销量 ÷ 有效天数，按 30 天的日均 = 30 天销量 ÷ 30；修改后立即更新。</span>' +
+        '<span class="hint control-hint">补货建议 = max(0, ⌈目标天数 × 日均销量 − 库存⌉)：按 7 天的日均 = 7 天销量 ÷ 有效天数，按 30 天的日均 = 30 天销量 ÷ 30；修改后立即更新。周转天数 =（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数，合计按 Σ 平均库存金额 ÷ Σ（周期销售金额 ÷ 销售周期天数）加权。</span>' +
       '</div>' +
       '<div class="turn-sub-row">' +
         '<div class="seg" role="group" aria-label="品种周转分析视图">' +
@@ -2965,6 +3427,8 @@
     var sortOpts = TURN_SORTS.map(function (s) {
       return '<option value="' + s.key + '"' + (ui.turnover.sort === s.key ? ' selected' : '') + '>' + escapeHtml(s.name) + '</option>';
     }).join('');
+    var clearColsBtn = '<button type="button" class="btn btn-sm" id="turnClearColFilters" data-action="clear-turn-colfilters"' + (turnColsActiveCount(sub) > 0 ? '' : ' disabled') + '>清除列筛选</button>' +
+      '<span class="hint col-filter-hint">列筛选：文本包含；数值可输入 100、100-500、&gt;=100、&lt;=500</span>';
     if (sub === 'items' || sub === 'storeDetails') {
       var storeOpts = '';
       if (sub === 'storeDetails') {
@@ -2976,12 +3440,12 @@
           }).join('') + '</select>';
       }
       html += '<div class="toolbar">' + storeOpts +
-        '<input type="search" class="text-input search-input" id="turnSearch" placeholder="搜索商品名称、规格、厂家或编码…" aria-label="搜索商品" value="' + escapeHtml(ui.turnover.q) + '">' +
+        '<input type="search" class="text-input search-input" id="turnSearch" placeholder="搜索商品名称、规格、厂家、负责人或编码…" aria-label="搜索商品" value="' + escapeHtml(ui.turnover.q) + '">' +
         '<select class="text-input" id="turnSort" aria-label="排序方式">' + sortOpts + '</select>' +
-        '<span class="entry-count" id="turnFilterCount" role="status" aria-live="polite"></span>' +
+        '<span class="entry-count" id="turnFilterCount" role="status" aria-live="polite"></span>' + clearColsBtn +
       '</div>';
     } else {
-      html += '<div class="toolbar"><span class="entry-count" id="turnFilterCount" role="status" aria-live="polite"></span></div>';
+      html += '<div class="toolbar"><span class="entry-count" id="turnFilterCount" role="status" aria-live="polite"></span>' + clearColsBtn + '</div>';
     }
     html += '<div id="turnTableWrap"></div>';
 
@@ -2998,15 +3462,21 @@
       var rows = sortedStoreRows(storeDetailRows());
       wrap.innerHTML = storeDetailTableHtml(rows, target);
       if (cnt) cnt.textContent = '显示 ' + rows.length + ' / ' + allStoreDetailCount() + ' 条门店品种明细';
+      var ts0 = document.getElementById('turnStoreFilter');
+      if (ts0) ts0.value = ui.turnover.store || 'all';
     } else if (sub === 'stores') {
-      var summary = allStoreNames().map(function (s) { return storeSummaryRow(s, target); });
+      var allStores = allStoreNames();
+      var fS = turnCols('stores');
+      var summary = allStores.map(function (s) { return storeSummaryRow(s, target); }).filter(function (r) { return storeSummaryColsMatch(r, fS); });
       wrap.innerHTML = storesTableHtml(summary, target);
-      if (cnt) cnt.textContent = '共 ' + summary.length + ' 家门店';
+      if (cnt) cnt.textContent = '显示 ' + summary.length + ' / ' + allStores.length + ' 家门店';
     } else {
       var list = sortedTurnItems(filteredTurnItems(), target);
       wrap.innerHTML = turnItemsTableHtml(list, target);
       if (cnt) cnt.textContent = '显示 ' + list.length + ' / ' + state.turnItems.length + ' 个商品';
     }
+    var cb = document.getElementById('turnClearColFilters');
+    if (cb) cb.disabled = !(turnColsActiveCount(sub) > 0);
   }
   function openTurnForm(id) {
     ui.turnover.formOpen = true;
@@ -3049,14 +3519,35 @@
       if (res.negative) { errEl.textContent = fields[a][1] + '不能为负数。'; if (el) el.focus(); return; }
       vals[fields[a][0]] = res.value;
     }
-    var arrEl = document.getElementById('turnArrival');
+    var arrEl = document.getElementById('turn_arrivalDays');
     var ares = parseOptionalNonNeg(arrEl ? arrEl.value : '');
-    if (ares.error) { errEl.textContent = '门店到货周期「' + String(arrEl ? arrEl.value : '').trim() + '」不是有效数字，请填写非负数值或留空。'; if (arrEl) arrEl.focus(); return; }
-    if (ares.negative) { errEl.textContent = '门店到货周期不能为负数。'; if (arrEl) arrEl.focus(); return; }
+    if (ares.error) { errEl.textContent = '报货在途天数「' + String(arrEl ? arrEl.value : '').trim() + '」不是有效数字，请填写非负数值或留空。'; if (arrEl) arrEl.focus(); return; }
+    if (ares.negative) { errEl.textContent = '报货在途天数不能为负数。'; if (arrEl) arrEl.focus(); return; }
+    // 金额口径字段（可选）：期初库存金额 / 期末库存金额 / 周期销售金额 / 销售周期天数
+    var amtDefs = [['amt_b', '期初库存金额'], ['amt_e', '期末库存金额'], ['amt_s', '周期销售金额'], ['amt_c', '销售周期天数']];
+    var av = {};
+    for (var ai = 0; ai < amtDefs.length; ai++) {
+      var aEl = document.getElementById('turn_' + amtDefs[ai][0]);
+      var rawA = aEl ? aEl.value : '';
+      var aRes = parseOptionalNonNeg(rawA);
+      if (aRes.error) { errEl.textContent = '金额口径' + amtDefs[ai][1] + '「' + String(rawA).trim() + '」不是有效数字，请填写非负数值或留空。'; if (aEl) aEl.focus(); return; }
+      if (aRes.negative) { errEl.textContent = '金额口径' + amtDefs[ai][1] + '不能为负数。'; if (aEl) aEl.focus(); return; }
+      av[amtDefs[ai][0]] = aRes.value;
+    }
+    var amtVal = null;
+    if (av.amt_b != null || av.amt_e != null || av.amt_s != null || av.amt_c != null) {
+      if (av.amt_c != null && !(av.amt_c > 0)) { errEl.textContent = '销售周期天数必须大于 0（如 7、30）。'; var cEl = document.getElementById('turn_amt_c'); if (cEl) cEl.focus(); return; }
+      var ab = av.amt_b, ae = av.amt_e;
+      if (ab == null && ae != null) ab = ae;
+      if (ae == null && ab != null) ae = ab;
+      amtVal = { b: ab || 0, e: ae || 0, s: av.amt_s || 0, c: (av.amt_c != null && av.amt_c > 0) ? av.amt_c : 30 };
+    }
     var specEl = document.getElementById('turnSpec');
     var spec = String(specEl ? specEl.value : '').trim();
     var facEl = document.getElementById('turnFac');
     var fac = String(facEl ? facEl.value : '').trim();
+    var ownerEl = document.getElementById('turnOwner');
+    var owner = String(ownerEl ? ownerEl.value : '').trim().slice(0, 20);
     var channels = {
       zhongbao: { stock: vals.zhongbao_stock },
       yaoqianshu: { stock: vals.yaoqianshu_stock },
@@ -3078,13 +3569,15 @@
       editing.name = name;
       editing.spec = spec;
       editing.fac = fac;
+      editing.owner = owner;
       editing.channels = channels;
       editing.arrivalDays = ares.value;
+      editing.amt = amtVal;
       if (detailsDropped || typeof editing.eff7 !== 'number') editing.eff7 = 7;
     } else {
       state.turnItems.push({
-        id: uid('turn_'), code: '', src: 'manual', name: name, spec: spec, fac: fac, eff7: 7,
-        channels: channels, storeDetails: [], arrivalDays: ares.value
+        id: uid('turn_'), code: '', src: 'manual', name: name, spec: spec, fac: fac, owner: owner, eff7: 7,
+        channels: channels, storeDetails: [], arrivalDays: ares.value, amt: amtVal
       });
     }
     ui.turnover.formOpen = false;
@@ -3116,33 +3609,39 @@
     var target = turnTargetDays();
     var sub = ui.turnover.sub || 'items';
     var stamp = todayStamp() + '_目标' + target + '天';
+    // 金额列导出（元）：期初、期末、周期销售金额、销售周期天数、平均库存金额、周转天数
+    function amtCsvCols(m) {
+      if (!m.amt) return ['', '', '', '', '', ''];
+      return [round2(m.amt.b), round2(m.amt.e), round2(m.amt.s), m.amt.c, round2(m.avgAmt), m.days == null ? '' : round2(m.days)];
+    }
     if (sub === 'storeDetails') {
       var rows = sortedStoreRows(storeDetailRows());
       if (!rows.length) { toast('当前筛选条件下没有可导出的分门店明细', 'error'); return; }
-      var header = ['门店', '商品编码', '商品名称', '规格', '厂家', '门店库存', '其中门店剩余可用', '其中摇钱树可售', '7天销量', '30天销量', '7天周转天数', '30天周转天数', '补货建议(7天)', '补货建议(30天)'];
+      var header = ['门店', '商品编码', '商品名称', '规格', '厂家', '负责人', '门店库存', '其中门店剩余可用', '其中摇钱树可售', '7天销量', '30天销量', '期初库存金额(元)', '期末库存金额(元)', '周期销售金额(元)', '销售周期天数(天)', '平均库存金额(元)', '周转天数', '补货建议(7天)', '补货建议(30天)'];
       var body = rows.map(function (r) {
         var m = storeRowTurn(r, target);
-        return [r.store, r.code, r.name, r.spec, r.fac, round2(r.stock), round2(r.storeStock), round2(r.yqStock), round2(r.sales7), round2(r.sales30), m.days7 == null ? '' : round2(m.days7), m.days30 == null ? '' : round2(m.days30), m.sug7, m.sug30];
+        return [r.store, r.code, r.name, r.spec, r.fac, r.owner || '', round2(r.stock), round2(r.storeStock), round2(r.yqStock), round2(r.sales7), round2(r.sales30)].concat(amtCsvCols(m), [m.sug7, m.sug30]);
       });
       downloadCsv('分门店品种明细_' + stamp + '.csv', header, body);
       return;
     }
     if (sub === 'stores') {
-      var srows = allStoreNames().map(function (s) { return storeSummaryRow(s, target); });
-      var sh = ['门店', '品种数', '门店库存', '其中摇钱树可售', '其中门店剩余可用', '7天销量', '30天销量', '7天周转天数', '30天周转天数', '补货建议(7天)', '补货建议(30天)'];
+      var fS = turnCols('stores');
+      var srows = allStoreNames().map(function (s) { return storeSummaryRow(s, target); }).filter(function (r) { return storeSummaryColsMatch(r, fS); });
+      var sh = ['门店', '品种数', '门店库存', '其中摇钱树可售', '其中门店剩余可用', '7天销量', '30天销量', '平均库存金额(元)', '周期销售金额(元)', '周转天数', '补货建议(7天)', '补货建议(30天)'];
       var sb = srows.map(function (r) {
-        return [r.store, r.skus, round2(r.stock), round2(r.yqStock), round2(r.stock - r.yqStock), round2(r.s7), round2(r.s30), r.days7 == null ? '' : round2(r.days7), r.days30 == null ? '' : round2(r.days30), r.sug7, r.sug30];
+        return [r.store, r.skus, round2(r.stock), round2(r.yqStock), round2(r.stock - r.yqStock), round2(r.s7), round2(r.s30), r.withAmt ? round2(r.avgAmt) : '', r.withAmt ? round2(r.salesAmt) : '', r.days == null ? '' : round2(r.days), r.sug7, r.sug30];
       });
       downloadCsv('门店库存汇总_' + stamp + '.csv', sh, sb);
       return;
     }
     var list = sortedTurnItems(filteredTurnItems(), target);
     if (!list.length) { toast('当前筛选条件下没有可导出的商品', 'error'); return; }
-    var header = ['商品编码', '商品名称', '规格', '厂家', '中宝业务库存', '摇钱树可售库存', '门店库存(10家药房)', '总库存', '7天销量', '30天销量', '7天周转天数', '30天周转天数', '补货建议(7天)', '补货建议(30天)', '数据来源'];
+    var header = ['商品编码', '商品名称', '规格', '厂家', '负责人', '中宝业务库存', '摇钱树可售库存', '门店库存(10家药房)', '总库存', '7天销量', '30天销量', '期初库存金额(元)', '期末库存金额(元)', '周期销售金额(元)', '销售周期天数(天)', '平均库存金额(元)', '周转天数', '补货建议(7天)', '补货建议(30天)', '数据来源'];
     var rows = list.map(function (t) {
       var m = itemTurnMetrics(t, target);
       var src = t.src === 'zb' ? '中宝独立品种' : (t.src === 'yq' ? '摇钱树独立品种' : (t.src === 'rz' ? '日销售商品' : '手工录入'));
-      return [t.code || '', t.name, t.spec, t.fac || '', round2(m.stockZb), round2(m.stockYq), round2(m.stockMd), round2(m.stock), round2(m.s7), round2(m.s30), m.days7 == null ? '' : round2(m.days7), m.days30 == null ? '' : round2(m.days30), m.sug7, m.sug30, src];
+      return [t.code || '', t.name, t.spec, t.fac || '', t.owner || '', round2(m.stockZb), round2(m.stockYq), round2(m.stockMd), round2(m.stock), round2(m.s7), round2(m.s30)].concat(amtCsvCols(m), [m.sug7, m.sug30, src]);
     });
     downloadCsv('商品维度汇总_' + stamp + '.csv', header, rows);
   }
@@ -3241,7 +3740,7 @@
             '<button type="button" class="btn" data-action="load-sample">' + (hasSample ? '重新载入示例数据' : '载入示例数据') + '</button>' +
             '<button type="button" class="btn btn-danger" data-action="clear-all">清空全部数据</button>' +
           '</div>' +
-          '<p class="hint" style="margin-top:10px">「导入看板表格（.xlsx）」可选择电脑上的《看板数据.xlsx》同结构表格（含「采购 入库日期」「日销售数据」「摇钱树库存」「供应商情况」「中宝库存…」工作表），在本机解析并按同一口径重新计算供应商与品种周转（每月更新数据时直接导入新表格即可；公司指标不受影响）。' + (kanbanSeed() ? '「载入看板原始数据」会用内置的《' + escapeHtml((kanbanSeed().meta && kanbanSeed().meta.source) || '看板数据.xlsx') + '》聚合结果（' + kanbanSeed().suppliers.length + ' 家供应商（含 ' + ((kanbanSeed().meta && kanbanSeed().meta.contracts && kanbanSeed().meta.contracts.matchedSuppliers) || 0) + ' 家上游合同付款条款）、' + kanbanSeed().turnItems.length + ' 个品种周转记录（10 家药房门店口径：中宝业务库存 + 摇钱树可售库存 + 门店剩余可用库存；摇钱树可售库存按门店名称并入分门店门店库存，含 7 天/30 天销量与分门店明细））覆盖当前供应商与品种周转，公司指标数据不受影响。' : '') + '示例数据以「示例·」开头的 4 家示例公司、5 家示例供应商与 5 个示例品种写入，仅覆盖示例自身，不会改动你自己的数据；可随时点击顶部横幅或再次操作清除。</p>' +
+          '<p class="hint" style="margin-top:10px">「导入看板表格（.xlsx）」可选择电脑上的《看板数据.xlsx》同结构表格（含「采购 入库日期」「日销售数据」「摇钱树库存」「供应商情况」「中宝库存…」工作表），在本机解析并按同一口径重新计算供应商与品种周转（每月更新数据时直接导入新表格即可；公司指标不受影响）。周转天数按金额口径（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数 计算：新表格可在「日销售数据」表增加「期初库存金额」「期末库存金额」「周期销售金额」「销售周期天数」四列（10 家药房「发货渠道 = 汇总」行；汇总行缺失时用仓库 + 门店 行之和）；表格未含这四列时按成本价（进价）折算（中宝最近进价 → 采购最近含税单价 → 摇钱树上次补货价格），缺进价的商品显示「—」。' + (kanbanSeed() ? '「载入看板原始数据」会用内置的《' + escapeHtml((kanbanSeed().meta && kanbanSeed().meta.source) || '看板数据.xlsx') + '》聚合结果（' + kanbanSeed().suppliers.length + ' 家供应商（含 ' + ((kanbanSeed().meta && kanbanSeed().meta.contracts && kanbanSeed().meta.contracts.matchedSuppliers) || 0) + ' 家上游合同付款条款）、' + kanbanSeed().turnItems.length + ' 个品种周转记录（10 家药房门店口径：中宝业务库存 + 摇钱树可售库存 + 门店剩余可用库存；摇钱树可售库存按门店名称并入分门店门店库存，含 7 天/30 天销量与分门店明细））覆盖当前供应商与品种周转，公司指标数据不受影响。' : '') + '示例数据以「示例·」开头的 4 家示例公司、5 家示例供应商与 5 个示例品种写入，仅覆盖示例自身，不会改动你自己的数据；可随时点击顶部横幅或再次操作清除。</p>' +
         '</section>' +
 
       '</div>';
@@ -3493,6 +3992,8 @@
         case 'export-turnover': exportTurnCsv(); break;
         case 'turn-page': var tp = Number(el.dataset.page); if (tp) { ui.turnover.page = tp; refreshTurnRows(); } break;
         case 'turn-sub': var sb = el.dataset.sub || 'items'; if (sb !== ui.turnover.sub) { ui.turnover.sub = sb; ui.turnover.q = ''; ui.turnover.page = 1; } renderTurnover(); break;
+        case 'clear-sup-colfilters': resetSupplierCols(); refreshSupplierRows(); break;
+        case 'clear-turn-colfilters': resetTurnCols(ui.turnover.sub || 'items'); ui.turnover.page = 1; refreshTurnRows(); break;
         case 'load-kanban': loadKanbanData(); break;
         case 'import-kanban-xlsx': openKanbanXlsxPicker(); break;
       }
@@ -3514,8 +4015,18 @@
         return;
       }
       if (t.matches('[data-entry-input]')) handleEntryInput(t);
+      if (t.matches('[data-col-filter]')) {
+        if (e.isComposing) return;
+        applyColFilterInput(t);
+        return;
+      }
       if (t.id === 'supplierSearch') { ui.suppliers.q = t.value; refreshSupplierRows(); return; }
       if (t.id === 'turnSearch') { ui.turnover.q = t.value; ui.turnover.page = 1; refreshTurnRows(); return; }
+    });
+
+    document.addEventListener('compositionend', function (e) {
+      var t = e.target;
+      if (t && t.matches && t.matches('[data-col-filter]')) applyColFilterInput(t);
     });
 
     document.addEventListener('change', function (e) {
@@ -3533,6 +4044,7 @@
       if (t.matches('[data-metric-name]')) { updateMetricField(t.dataset.metricName, 'name', t.value); return; }
       if (t.matches('[data-metric-unit]')) { updateMetricField(t.dataset.metricUnit, 'unit', t.value); return; }
       if (t.matches('[data-metric-agg]')) { updateMetricField(t.dataset.metricAgg, 'agg', t.value); return; }
+      if (t.matches('[data-col-filter-select]')) { applyColFilterSelect(t); return; }
       if (t.id === 'supplierPosFilter') { ui.suppliers.pos = t.value; refreshSupplierRows(); return; }
       if (t.id === 'turnSort') { ui.turnover.sort = t.value; ui.turnover.page = 1; refreshTurnRows(); return; }
       if (t.id === 'turnStoreFilter') { ui.turnover.store = t.value || 'all'; ui.turnover.page = 1; refreshTurnRows(); return; }
@@ -3588,8 +4100,9 @@
     await refreshCapabilities();
     await loadState();
     var migrated = migrateContractTerms();
+    var ownersMigrated = migrateSupplierOwners();
     var turnMigrated = migrateTurnItems();
-    if (migrated || turnMigrated) { await flushSave(); }
+    if (migrated || ownersMigrated || turnMigrated) { await flushSave(); }
     await initBrand();
     ui.period = latestDataPeriod() || currentPeriod();
     if (!getMetric(ui.chartMetric)) ui.chartMetric = state.metrics[0] ? state.metrics[0].id : 'revenue';
@@ -3600,7 +4113,8 @@
     renderCurrentView();
     var notes = [];
     if (migrated) notes.push('已按上游合同更新 ' + migrated + ' 家供应商的付款依据');
-    if (turnMigrated) notes.push('已按 10 家药房口径更新 ' + turnMigrated + ' 个商品周转记录');
+    if (ownersMigrated) notes.push('已按对码表规则更新 ' + ownersMigrated + ' 家供应商的负责人（睿择编码为空的行不计负责人）');
+    if (turnMigrated) notes.push('已按最新看板口径更新 ' + turnMigrated + ' 个商品周转记录（金额口径周转 + 负责人）');
     if (notes.length) toast(notes.join('；'));
   }
 

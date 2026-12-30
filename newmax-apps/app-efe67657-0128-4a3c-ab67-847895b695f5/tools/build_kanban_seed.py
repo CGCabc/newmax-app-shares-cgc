@@ -6,8 +6,8 @@
     python tools/build_kanban_seed.py "C:/Users/EDY/Desktop/看板数据.xlsx"
 
 工作表与口径：
-  1. 采购 入库日期   -> 供应商到货周期（采购订单日期 -> 制单日期=品种入库日期）、品种数量、含税金额；
-                        另按商品汇总到货周期，用于品种周转的「门店到货周期」。
+  1. 采购 入库日期   -> 供应商报货在途天数（采购订单日期 -> 制单日期=品种入库日期）、品种数量、含税金额；
+                        另按商品汇总报货在途天数；并记录每个商品最近一笔「购进·正式」的含税单价，用于金额折算。
   2. 供应商情况      -> 结算方式与结算分类（付款周期再与上游合同条款合并）。
   3. 日销售数据      -> 只取 10 家药房（STORE_NAMES）「发货渠道 = 门店」的门店剩余可用库存、
                         最近 7 天销量与最近 30 天（数据中全部日期）销量；同时提供商品主数据与编码映射。
@@ -24,8 +24,14 @@
   - 销量：取 10 家药房「发货渠道 = 汇总」行（= 仓库 + 门店，即每个门店的销量汇总；同门店同商品另有 仓库 / 门店 两行）
     的两列：「安全库存(近7天销量)」= 最近 7 天每日销量之和；「安全库存(近30天销量)」= 近 30 天销量（真正的 30 天窗口，
     含 11-28~11-30 三天）。门店库存仍取「发货渠道 = 门店」行的「库存（仓库/门店剩余可用库存）」。
-  - 周转天数（表格口径 / 用户确认）：7 天 = 库存 ÷（7 天销量 ÷ 7 天有效天数），有效天数 = 最近 7 天中该商品有销量的天数
-    （0 天按 7 天）；30 天 = 库存 ÷ 30 天销量 × 30（按 30 天折算日均）。
+  - 周转天数（金额口径）：周转天数 =（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数。
+    优先取「日销售数据」表新增的 4 个金额列（期初库存金额、期末库存金额、周期销售金额、销售周期天数，
+    取 10 家药房「发货渠道 = 汇总」行；汇总行缺失时用 仓库 + 门店 行之和）；
+    表格未含金额列时按成本价（进价）折算：期末 = 库存 × 进价、期初 = 期末、周期销售金额 = 30 天销量 × 进价、
+    销售周期天数 = 30；进价优先取中宝库存「最近进价」，其次采购表最近一笔「购进·正式」含税单价，
+    再次摇钱树「上次补货价格」（或 库存金额 ÷ 可售库存）；无进价时该商品不计算周转（amt = null，前端显示「—」）。
+    分门店明细 / 门店汇总使用门店级金额（表格门店汇总行金额，或 门店库存 × 进价 / 门店 30 天销量 × 进价）。
+    合计 / KPI 周转 = Σ 平均库存金额 ÷ Σ（周期销售金额 ÷ 销售周期天数）（按销售金额日均加权）。
   - 补货建议由前端按 7 天 / 30 天两个销量口径计算（7 天日均 = 7 天销量 ÷ 有效天数，30 天日均 = 30 天销量 ÷ 30；
     目标库存天数可调，默认 30 天）。
 """
@@ -168,8 +174,9 @@ def build(xlsx_path):
             }
         return sup[name]
 
-    prod_arrival = collections.defaultdict(list)       # 采购商品编码 -> [到货天数]
-    prod_name_arrival = collections.defaultdict(list)  # 归一化品名 -> [到货天数]
+    prod_arrival = collections.defaultdict(list)       # 采购商品编码 -> [到货天数（报货在途）]
+    prod_name_arrival = collections.defaultdict(list)  # 归一化品名 -> [到货天数（报货在途）]
+    prod_price = {}                                     # 商品编码 -> (最近制单日期, 含税单价)，用于按进价折算金额
 
     purchase_dates = []
     for r in buy:
@@ -189,8 +196,15 @@ def build(xlsx_path):
             purchase_dates.append(m)
         if cat == "购进" and status == "正式":
             se["amount"] += num(r[ci("含税金额")])
-            se["varieties"].add(str(r[ci("商品编码")] or "").strip())
+            code_p = str(r[ci("商品编码")] or "").strip()
+            se["varieties"].add(code_p)
             se["docs"].add(str(r[ci("采购单号")] or "").strip())
+            price_p = num(r[ci("含税单价")])
+            if code_p and price_p > 0:
+                dt_p = m or o or datetime.datetime.min
+                cur_p = prod_price.get(code_p)
+                if cur_p is None or dt_p >= cur_p[0]:
+                    prod_price[code_p] = (dt_p, price_p)
             if o and m:
                 days = (m - o).total_seconds() / 86400.0
                 if days >= 0:
@@ -199,9 +213,10 @@ def build(xlsx_path):
                     prod_arrival[code].append(days)
                     prod_name_arrival[norm(r[ci("品名")])].append(days)
 
-    # 品种到货周期（按商品编码、按归一化品名）
+    # 品种报货在途天数（按商品编码、按归一化品名）；商品最近含税单价（成本价折算备用）
     code_arrival = {k: sum(v) / len(v) for k, v in prod_arrival.items() if v}
     name_arrival = {k: sum(v) / len(v) for k, v in prod_name_arrival.items() if v}
+    prod_price_map = {k: v[1] for k, v in prod_price.items()}
 
     # ---------------- 供应商情况 ----------------
     ws4 = wb["供应商情况"]
@@ -214,6 +229,71 @@ def build(xlsx_path):
         st = str(r[2] or "").strip()
         cl = str(r[3] or "").strip()
         settle[name] = {"settlement": st, "class": cl}
+
+    # ---------------- 对码表（负责人）：供货单位 -> 采购负责人；睿择 / 中宝 / 乐药编码 -> 采购负责人 ----------------
+    owner_sheet = None
+    for nm in wb.sheetnames:
+        if str(nm) == "对码关系" or "对码" in str(nm):
+            owner_sheet = nm
+            break
+    sup_owner_counts = collections.defaultdict(collections.Counter)
+    rui_owner = {}
+    zb_owner = {}
+    ly_owner = {}
+    skipped_owner_rows = 0   # 对码表中睿择编码（B 列）为空、负责人已忽略的行数
+    if owner_sheet:
+        rows_ow = list(wb[owner_sheet].iter_rows(values_only=True))
+        if rows_ow:
+            hdr_ow = list(rows_ow[0])
+
+            def cow(name):
+                return hdr_ow.index(name) if name in hdr_ow else -1
+
+            c_ow_sup, c_ow_rui, c_ow_zb, c_ow_ly, c_ow_owner = (
+                cow("供货单位"), cow("睿择编码"), cow("中宝编码"), cow("乐药编码"), cow("采购负责人"),
+            )
+            for r in rows_ow[1:]:
+                if c_ow_owner < 0:
+                    break
+                owner = str(r[c_ow_owner] or "").strip()
+                if not owner:
+                    continue
+                # B 列（首个「睿择编码」）为空的行：负责人无效，整行不参与供应商负责人统计，
+                # 也不建立 睿择 / 中宝 / 乐药 编码 -> 负责人 映射。
+                rui_c = str(r[c_ow_rui] or "").strip() if c_ow_rui >= 0 else ""
+                if c_ow_rui >= 0 and not rui_c:
+                    skipped_owner_rows += 1
+                    continue
+                if c_ow_sup >= 0:
+                    sup_nm = str(r[c_ow_sup] or "").strip()
+                    if sup_nm:
+                        sup_owner_counts[sup_nm][owner] += 1
+                if rui_c and rui_c not in rui_owner:
+                    rui_owner[rui_c] = owner
+                if c_ow_zb >= 0:
+                    zb_c = str(r[c_ow_zb] or "").strip()
+                    if zb_c and zb_c not in zb_owner:
+                        zb_owner[zb_c] = owner
+                if c_ow_ly >= 0:
+                    ly_c = str(r[c_ow_ly] or "").strip()
+                    if re.match(r"^SP\d+$", ly_c) and ly_c not in ly_owner:
+                        ly_owner[ly_c] = owner
+
+    def supplier_owner(name):
+        cnt = sup_owner_counts.get(name)
+        if not cnt:
+            return ""
+        arr = sorted(cnt.items(), key=lambda kv: -kv[1])  # 次数相同按对码表出现顺序
+        return "、".join(k for k, _ in arr)
+
+    def item_owner(rui=None, zb=None, ly=None):
+        if rui and rui in rui_owner:
+            return rui_owner[rui]
+        if zb and zb in zb_owner:
+            return zb_owner[zb]
+        if ly and ly in ly_owner:
+            return ly_owner[ly]
+        return ""
 
     # 供应商主档 = 采购表 ∪ 供应商情况表（按名称去重），按购进金额从高到低排序（无购进的排最后）
     sup_names = []
@@ -291,6 +371,7 @@ def build(xlsx_path):
         suppliers.append({
             "id": "kb_s_%02d" % (i + 1),
             "name": name,
+            "owner": supplier_owner(name),
             "arrivalDays": round1(arrival) if arrival is not None else None,
             "paymentDays": pdays,
             "settlement": settlement,
@@ -319,12 +400,70 @@ def build(xlsx_path):
     col_s7 = ci2("安全库存(近7天销量)")
     col_s30 = ci2("安全库存(近30天销量)")
 
+    # ---- 金额列（可选，新表格新增）：期初库存金额 / 期末库存金额 / 周期销售金额 / 销售周期天数 ----
+    AMT_ALIASES = {
+        "b": ["期初库存金额", "起初库存金额", "期初金额", "期初库存额", "期初库存(金额)", "期初库存金额(元)", "期初金额(元)"],
+        "e": ["期末库存金额", "期末金额", "期末库存额", "期末库存(金额)", "期末库存金额(元)", "期末金额(元)"],
+        "s": ["周期销售金额", "周期销售额", "周期销售(金额)", "周期销售金额(元)", "销售金额", "销售额", "销售额(元)"],
+        "c": ["销售周期天数", "销售周期(天)", "周期销售天数", "销售周期", "统计周期天数", "周期天数"],
+    }
+
+    def norm_h(x):
+        return re.sub(r"\s+", "", str(x or "")).replace("（", "(").replace("）", ")")
+
+    def find_amt_cols(hdr_row):
+        normed = [norm_h(h) for h in hdr_row]
+        found = {}
+        for key, names in AMT_ALIASES.items():
+            for nm in names:
+                n = norm_h(nm)
+                if n in normed:
+                    found[key] = normed.index(n)
+                    break
+        return found
+
+    amt_cols = find_amt_cols(hdr2)
+    amt_mode = any(k in amt_cols for k in ("b", "e", "s"))
+
+    def amt_cell(row, key):
+        idx = amt_cols.get(key)
+        if idx is None:
+            return None
+        v = row[idx]
+        if v is None or v == "":
+            return None
+        return max(0.0, num(v))
+
+    def read_row_amt(row):
+        if not amt_mode:
+            return None
+        vals = {k: amt_cell(row, k) for k in ("b", "e", "s", "c")}
+        if vals["b"] is None and vals["e"] is None and vals["s"] is None and vals["c"] is None:
+            return None
+        return vals
+
+    def add_amt_bucket(bucket, vals):
+        if vals["b"] is not None:
+            bucket["b"] += vals["b"]
+        if vals["e"] is not None:
+            bucket["e"] += vals["e"]
+        if vals["s"] is not None:
+            bucket["s"] += vals["s"]
+        if vals["c"] is not None and vals["c"] > 0:
+            bucket["cs"][int(round(vals["c"]))] += 1
+
+    def new_amt_bucket():
+        return {"b": 0.0, "e": 0.0, "s": 0.0, "cs": collections.Counter()}
+
     prod = {}                                  # 睿择编码 -> 商品主数据
     zb_to_rui = collections.defaultdict(set)   # 中宝编码 -> {睿择编码}
     ly_to_rui = collections.defaultdict(set)   # 有效乐药编码（SP+数字）-> {睿择编码}
     md_store = {}                              # (睿择编码, 门店) -> {stock, sales7, sales30, days7}
     md_totals = collections.defaultdict(lambda: {"stock": 0.0, "sales7": 0.0, "sales30": 0.0})
     item_days7 = collections.defaultdict(lambda: [0.0] * len(d7))  # 商品级最近 7 天逐日销量（10 家药房门店合计）
+    md_amt = {}                                # (睿择编码, 门店) -> 金额桶（取「发货渠道 = 汇总」行）
+    fb_amt = {}                                # (睿择编码, 门店) -> 金额桶（仓库 + 门店 行，汇总行缺失金额时回退）
+    item_amt = {}                              # 睿择编码 -> 金额桶（10 家药房合计）
     store_seen = set()
 
     for r in ds:
@@ -348,11 +487,25 @@ def build(xlsx_path):
         if re.match(r"^SP\d+$", ly_code):
             ly_to_rui[ly_code].add(code)
         chan = str(r[ci2("发货渠道")] or "").strip()
-        if chan not in ("门店", "汇总"):
-            continue   # 忽略「仓库」行：「汇总」= 仓库 + 门店，即每个门店的销量汇总
+        if chan not in ("仓库", "门店", "汇总"):
+            continue   # 只需 门店（库存）、汇总（销量与金额）、仓库（金额回退）
         store = str(r[ci2("门店名称")] or "").strip()
         if store not in STORE_NAMES:
             continue
+        # 金额列：汇总行优先，仓库 + 门店 行作为回退（汇总 = 仓库 + 门店）
+        vals_amt = read_row_amt(r)
+        if vals_amt is not None:
+            akey = (code, store)
+            if chan == "汇总":
+                if akey not in md_amt:
+                    md_amt[akey] = new_amt_bucket()
+                add_amt_bucket(md_amt[akey], vals_amt)
+            else:
+                if akey not in fb_amt:
+                    fb_amt[akey] = new_amt_bucket()
+                add_amt_bucket(fb_amt[akey], vals_amt)
+        if chan == "仓库":
+            continue   # 忽略「仓库」行的销量与库存：「汇总」= 仓库 + 门店
         store_seen.add(store)
         key = (code, store)
         if key not in md_store:
@@ -375,6 +528,20 @@ def build(xlsx_path):
             md_totals[code]["sales7"] += s7
             md_totals[code]["sales30"] += s30
 
+    # 汇总行缺少金额的 门店 × 商品 用 仓库 + 门店 行之和回退；再把门店金额汇总到商品
+    if amt_mode:
+        for k, v in fb_amt.items():
+            if k not in md_amt:
+                md_amt[k] = v
+        for (code_a, store_a), v in md_amt.items():
+            if code_a not in item_amt:
+                item_amt[code_a] = new_amt_bucket()
+            it = item_amt[code_a]
+            it["b"] += v["b"]
+            it["e"] += v["e"]
+            it["s"] += v["s"]
+            it["cs"].update(v["cs"])
+
     # ---------------- 3. 中宝库存（业务库存） ----------------
     zb_sheet = None
     for nm in wb.sheetnames:
@@ -390,6 +557,7 @@ def build(xlsx_path):
         def ci_zb(name):
             return hdr_zb.index(name)
 
+        col_zb_price = ci_zb("最近进价") if "最近进价" in hdr_zb else -1
         for r in rows_zb[1:]:
             zc = str(r[ci_zb("商品编码")] or "").strip()
             if not zc:
@@ -400,6 +568,7 @@ def build(xlsx_path):
                 "name": nm,
                 "spec": sp,
                 "fac": str(r[ci_zb("生产企业")] or "").strip(),
+                "price": max(0.0, num(r[col_zb_price])) if col_zb_price >= 0 else 0.0,
             }
 
     # ---------------- 4. 摇钱树库存（可售库存） ----------------
@@ -412,6 +581,8 @@ def build(xlsx_path):
         return hdr3.index(name)
 
     col_store3 = ci3("门店名称") if "门店名称" in hdr3 else None
+    col_yq_last = ci3("上次补货价格") if "上次补货价格" in hdr3 else -1
+    col_yq_amt = ci3("库存金额") if "库存金额" in hdr3 else -1
     ys = collections.defaultdict(lambda: {
         "stock": 0.0, "s7": 0.0, "s30": 0.0, "name": "", "spec": "", "fac": "",
         "ben": "", "companies": set(),
@@ -419,6 +590,8 @@ def build(xlsx_path):
     yq_store_rows = collections.defaultdict(float)   # (乐药编码, 药房门店) -> 可售库存（按摇钱树表「门店名称」归属）
     yq_other_stock = 0.0                              # 可售库存 > 0 但门店名称不属于 10 家药房（或缺失）
     yq_store_seen = set()
+    yq_price_ly = {}                                  # 乐药编码 -> 成本价（上次补货价格，其次 库存金额 ÷ 可售库存）
+    yq_price_ben = {}                                 # 本公司商品编码 -> 成本价
     for r in yq_rows:
         k = str(r[ci3("乐药编码")] or "").strip()
         if not k:
@@ -435,6 +608,20 @@ def build(xlsx_path):
         ben = str(r[ci3("本公司商品编码")] or "").strip()
         if ben and not d["ben"]:
             d["ben"] = ben
+        price_row = 0.0
+        if col_yq_last >= 0:
+            lp = num(r[col_yq_last])
+            if lp > 0:
+                price_row = lp
+        if price_row <= 0 and col_yq_amt >= 0:
+            amt_v = num(r[col_yq_amt])
+            if amt_v > 0 and st > 0:
+                price_row = amt_v / st
+        if price_row > 0:
+            if k not in yq_price_ly:
+                yq_price_ly[k] = price_row
+            if ben and ben not in yq_price_ben:
+                yq_price_ben[ben] = price_row
         store = str(r[col_store3] or "").strip() if col_store3 is not None else ""
         if store in STORE_NAMES:
             yq_store_seen.add(store)
@@ -518,7 +705,7 @@ def build(xlsx_path):
             yq_standalone_store[tgt[1]][store] += st
 
     def arrival_for(zb_code, name, spec, gen=None):
-        """门店到货周期：优先商品编码（与中宝编码同体系），其次归一化「通用名/品名 + 规格」。"""
+        """报货在途天数：优先商品编码（与中宝编码同体系），其次归一化「通用名/品名 + 规格」。"""
         if zb_code and zb_code in code_arrival:
             return round1(code_arrival[zb_code])
         key = norm((gen or name) + spec)
@@ -526,13 +713,68 @@ def build(xlsx_path):
             return round1(name_arrival[key])
         return None
 
+    # ---------- 成本价（进价）与金额口径周转 ----------
+    def price_for(zb_code, ly_code=None, ben_code=None):
+        """成本价（进价）：中宝最近进价 → 采购最近一笔购进含税单价 → 摇钱树上次补货价格 → 摇钱树 库存金额 ÷ 可售库存。"""
+        if zb_code:
+            d = zb_stock.get(zb_code)
+            if d and d.get("price", 0) > 0:
+                return d["price"]
+            if zb_code in prod_price_map:
+                return prod_price_map[zb_code]
+        if ly_code and ly_code in yq_price_ly:
+            return yq_price_ly[ly_code]
+        if ben_code and ben_code in yq_price_ben:
+            return yq_price_ben[ben_code]
+        return None
+
+    def amt_from_table(bucket):
+        if not bucket:
+            return None
+        b = bucket["b"]
+        e = bucket["e"]
+        s = bucket["s"]
+        if b <= 0 and e <= 0 and s <= 0:
+            return None
+        if b <= 0:
+            b = e
+        if e <= 0:
+            e = b
+        c = 30
+        if bucket["cs"]:
+            c = max(bucket["cs"].items(), key=lambda kv: (kv[1], kv[0]))[0]
+            if c <= 0:
+                c = 30
+        return {"b": round2(b), "e": round2(e), "s": round2(s), "c": int(c)}
+
+    def amt_from_cost(stock, sales30, price):
+        if not price or price <= 0:
+            return None
+        end = round2(stock * price)
+        return {"b": end, "e": end, "s": round2(sales30 * price), "c": 30}
+
+    def amt_for_item(code, stock, sales30, price):
+        if amt_mode and code in item_amt:
+            a = amt_from_table(item_amt[code])
+            if a is not None:
+                return a
+        return amt_from_cost(stock, sales30, price)
+
+    def amt_for_detail(code, store, stock, sales30, price):
+        if amt_mode and code is not None and (code, store) in md_amt:
+            a = amt_from_table(md_amt[(code, store)])
+            if a is not None:
+                return a
+        return amt_from_cost(stock, sales30, price)
+
     md_by_code = collections.defaultdict(dict)
     for (code, store), v in md_store.items():
         md_by_code[code][store] = v
 
-    def store_details_for(code, yq_by_store=None):
+    def store_details_for(code, yq_by_store=None, price=None):
         """分门店明细：门店库存 = 该门店「发货渠道 = 门店」剩余可用库存 + 摇钱树表「门店名称」归属到该门店的可售库存。
-        storeStock 记录其中日销售门店剩余可用部分，yqStock 记录其中摇钱树可售部分（两者之和 = stock）。"""
+        storeStock 记录其中日销售门店剩余可用部分，yqStock 记录其中摇钱树可售部分（两者之和 = stock）。
+        amt 为门店级金额口径：{b: 期初库存金额, e: 期末库存金额, s: 周期销售金额, c: 销售周期天数}。"""
         out = []
         by_store = md_by_code.get(code) or {}
         yq_map = yq_by_store or {}
@@ -553,12 +795,13 @@ def build(xlsx_path):
                 "sales7": round2(s7),
                 "sales30": round2(s30),
                 "eff7": sum(1 for x in v["days7"] if x > 0) if v else 0,
+                "amt": amt_for_detail(code, s, total, s30, price),
             })
         return out
 
     EMPTY_MD = {"stock": 0.0, "sales7": 0.0, "sales30": 0.0}
 
-    def pack_item(key, code, src, name, spec, fac, zb_val, yq_val, md, details, arr, eff7=0):
+    def pack_item(key, code, src, name, spec, fac, zb_val, yq_val, md, details, arr, eff7=0, amt=None, owner=""):
         return {
             "id": "kb_t_" + key,
             "code": code,
@@ -566,6 +809,7 @@ def build(xlsx_path):
             "name": (name or "")[:60],
             "spec": (spec or "")[:50],
             "fac": (fac or "")[:40],
+            "owner": owner or "",
             "eff7": int(eff7),
             "channels": {
                 "zhongbao": {"stock": round2(zb_val)},
@@ -578,6 +822,7 @@ def build(xlsx_path):
             },
             "storeDetails": details,
             "arrivalDays": arr,
+            "amt": amt,
         }
 
     turn_items = []
@@ -591,9 +836,13 @@ def build(xlsx_path):
             continue
         arr = arrival_for(p["zb"], p["name"], p["spec"], p.get("gen"))
         eff7 = sum(1 for x in item_days7.get(c, []) if x > 0)
+        price = price_for(p["zb"], p["ly"], p["zb"])
+        total_stock = zb_val + yq_val + md["stock"]
+        amt = amt_for_item(c, total_stock, md["sales30"], price)
+        owner = item_owner(c, p["zb"], p["ly"])
         turn_items.append(pack_item(
             c, c, "rz", p["name"], p["spec"], p["fac"],
-            zb_val, yq_val, md, store_details_for(c, yq_rui_store.get(c)), arr, eff7,
+            zb_val, yq_val, md, store_details_for(c, yq_rui_store.get(c), price), arr, eff7, amt, owner,
         ))
 
     # B. 未匹配日销售的中宝库存商品（可合并摇钱树按本公司商品编码匹配的库存）
@@ -603,17 +852,23 @@ def build(xlsx_path):
             continue
         d = zb_stock[zc]
         arr = arrival_for(zc, d["name"], d["spec"])
+        price = price_for(zc, None, zc)
+        amt = amt_for_item(zc, zb_val + yq_val, 0.0, price)
+        owner = item_owner(None, zc, None)
         turn_items.append(pack_item(
             "zb_" + zc, zc, "zb", d["name"], d["spec"], d["fac"],
-            zb_val, yq_val, EMPTY_MD, store_details_for(None, yq_zb_store.get(zc)), arr,
+            zb_val, yq_val, EMPTY_MD, store_details_for(None, yq_zb_store.get(zc), price), arr, 0, amt, owner,
         ))
 
     # C. 未匹配日销售与中宝的摇钱树品种（可售库存 > 0 才保留）
     for ly_code, d in yq_standalone.items():
         arr = arrival_for(None, d["name"], d["spec"])
+        price = price_for(None, ly_code, d["ben"])
+        amt = amt_from_cost(d["stock"], 0.0, price)
+        owner = ly_owner.get(ly_code) or (zb_owner.get(d["ben"], "") if d["ben"] else "")
         turn_items.append(pack_item(
             "yq_" + ly_code, ly_code, "yq", d["name"], d["spec"], d["fac"],
-            0.0, d["stock"], EMPTY_MD, store_details_for(None, yq_standalone_store.get(ly_code)), arr,
+            0.0, d["stock"], EMPTY_MD, store_details_for(None, yq_standalone_store.get(ly_code), price), arr, 0, amt, owner,
         ))
 
     def total_stock_of(t):
@@ -656,6 +911,22 @@ def build(xlsx_path):
     sug7_n = sum(1 for t in turn_items if suggest_daily(total_stock_of(t), daily7_of(t)) > 0)
     sug30_n = sum(1 for t in turn_items if suggest_daily(total_stock_of(t), daily30_of(t)) > 0)
 
+    # 金额口径汇总（周转天数 =（期初 + 期末）÷ 2 ÷ 周期销售金额 × 销售周期天数；合计按销售金额日均加权）
+    def amt_daily(a):
+        return (a["s"] / a["c"]) if (a and a.get("s", 0) > 0 and a.get("c", 0) > 0) else 0.0
+
+    def amt_avg(a):
+        return ((a["b"] + a["e"]) / 2.0) if a else 0.0
+
+    has_table_amt = amt_mode and any(amt_from_table(b) is not None for b in item_amt.values())
+    amt_items = [t for t in turn_items if t.get("amt")]
+    turn_inv_b = sum(t["amt"]["b"] for t in amt_items)
+    turn_inv_e = sum(t["amt"]["e"] for t in amt_items)
+    turn_avg_amt = sum(amt_avg(t["amt"]) for t in amt_items)
+    turn_sales_amt = sum(t["amt"]["s"] for t in amt_items)
+    turn_daily_sales_amt = sum(amt_daily(t["amt"]) for t in amt_items)
+    turn_days_amt = round1(turn_avg_amt / turn_daily_sales_amt) if turn_daily_sales_amt > 0 else None
+
     store_stats = []
     detail_stock_sum = 0.0
     detail_yq_sum = 0.0
@@ -665,6 +936,10 @@ def build(xlsx_path):
         st_s7 = 0.0
         st_s30 = 0.0
         st_daily7 = 0.0
+        st_avg_amt = 0.0
+        st_sales_amt = 0.0
+        st_daily_sales_amt = 0.0
+        st_amt_n = 0
         skus = 0
         for t in turn_items:
             for d in t["storeDetails"]:
@@ -679,6 +954,12 @@ def build(xlsx_path):
                 st_s30 += d["sales30"]
                 if d["sales7"] > 0:
                     st_daily7 += d["sales7"] / eff_days(d["eff7"])
+                da = d.get("amt")
+                if da:
+                    st_amt_n += 1
+                    st_avg_amt += amt_avg(da)
+                    st_sales_amt += da["s"]
+                    st_daily_sales_amt += amt_daily(da)
                 detail_stock_sum += d["stock"]
                 detail_yq_sum += d.get("yqStock", 0.0)
         store_stats.append({
@@ -689,8 +970,10 @@ def build(xlsx_path):
             "sales7": round2(st_s7),
             "sales30": round2(st_s30),
             "daily7": round2(st_daily7),
-            "days7": round1(st_stock / st_daily7) if st_daily7 > 0 else None,
-            "days30": round1(st_stock / st_s30 * 30) if st_s30 > 0 else None,
+            "avgAmt": round2(st_avg_amt),
+            "salesAmt": round2(st_sales_amt),
+            "withAmt": st_amt_n,
+            "days": round1(st_avg_amt / st_daily_sales_amt) if st_daily_sales_amt > 0 else None,
         })
 
     sup_contract = sum(1 for s in suppliers if s.get("paymentBasis") == "contract")
@@ -698,6 +981,8 @@ def build(xlsx_path):
     summary = {
         "suppliers": len(suppliers),
         "sup_withArrival": sum(1 for s in suppliers if s["arrivalDays"] is not None),
+        "sup_withOwner": sum(1 for s in suppliers if s.get("owner")),
+        "ownerSkippedRows": skipped_owner_rows,
         "sup_withSettlement": sum(1 for s in suppliers if s["settlement"]),
         "sup_withContract": sup_contract,
         "sup_contractFile": sup_contract_file,
@@ -708,6 +993,7 @@ def build(xlsx_path):
         "turn_withYqs": sum(1 for t in turn_items if t["channels"]["yaoqianshu"]["stock"] > 0),
         "turn_withStore": sum(1 for t in turn_items if t["channels"]["store"]["stock"] > 0 or t["channels"]["store"]["sales30"] > 0),
         "turn_withArrival": sum(1 for t in turn_items if t["arrivalDays"] is not None),
+        "turn_withOwner": sum(1 for t in turn_items if t.get("owner")),
         "turn_srcRz": sum(1 for t in turn_items if t["src"] == "rz"),
         "turn_srcZb": sum(1 for t in turn_items if t["src"] == "zb"),
         "turn_srcYq": sum(1 for t in turn_items if t["src"] == "yq"),
@@ -719,8 +1005,14 @@ def build(xlsx_path):
         "turn_sales30": round2(turn_s30),
         "turn_daily7": round2(turn_daily7),
         "turn_eff7Items": sum(1 for t in turn_items if t.get("eff7", 0) > 0),
-        "turn_days7": round1((turn_zb + turn_yq + turn_md) / turn_daily7) if turn_daily7 > 0 else None,
-        "turn_days30": round1((turn_zb + turn_yq + turn_md) / turn_s30 * 30) if turn_s30 > 0 else None,
+        "turn_withAmt": len(amt_items),
+        "turn_amtSource": "table" if has_table_amt else "cost",
+        "turn_invBegin": round2(turn_inv_b),
+        "turn_invEnd": round2(turn_inv_e),
+        "turn_avgAmt": round2(turn_avg_amt),
+        "turn_salesAmt": round2(turn_sales_amt),
+        "turn_dailySalesAmt": round2(turn_daily_sales_amt),
+        "turn_daysAmt": turn_days_amt,
         "turn_targetDays": TARGET_DAYS,
         "turn_suggest7": sug7,
         "turn_suggest30": sug30,
@@ -753,10 +1045,14 @@ def build(xlsx_path):
             "sheets": ["采购 入库日期", "日销售数据", "摇钱树库存", "供应商情况", zb_sheet or "中宝库存1229"],
             "sellingCols": {"sales7": "安全库存(近7天销量)", "sales30": "安全库存(近30天销量)"},
             "salesChannel": "汇总（= 仓库 + 门店，每个门店的销量汇总）",
-            "purchaseRange": " ~ ".join(summary["purchaseRange"]),
+            "purchaseRange": " ~ ".join(summary["purchaseRange"]) if summary["purchaseRange"] and summary["purchaseRange"][0] else "",
             "salesRange": " ~ ".join(sales_range),
             "sales7Range": " ~ ".join(sales7_range),
-            "turnVersion": 5,
+            "turnVersion": 8,
+            "amountSource": "table" if has_table_amt else "cost",
+            "ownerSheet": owner_sheet or "",
+            "ownerSkippedRows": skipped_owner_rows,
+            "amountCols": {k: (hdr2[i] if i is not None else "") for k, i in amt_cols.items()},
             "targetDays": TARGET_DAYS,
             "stores": STORE_NAMES,
             "summary": summary,
