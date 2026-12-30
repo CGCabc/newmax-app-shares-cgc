@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>医药商业公司指标汇总</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" id="brandMark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 20v-7"></path>
+            <path d="M10 20V6"></path>
+            <path d="M16 20v-9"></path>
+            <path d="M21 20H3"></path>
+            <path d="M5 9l5-4 4 3 5-4"></path>
+          </svg>
+        </span>
+        <img id="brandIcon" class="brand-icon" alt="" hidden>
+        <h1 id="brandName" class="brand-name">医药商业公司指标汇总</h1>
+      </div>
+      <nav class="tabs" role="tablist" aria-label="主导航">
+        <button class="tab active" id="tab-dashboard" data-view="dashboard" role="tab" aria-selected="true" aria-controls="view-dashboard" type="button">汇总分析</button>
+        <button class="tab" id="tab-entry" data-view="entry" role="tab" aria-selected="false" aria-controls="view-entry" type="button">数据录入</button>
+        <button class="tab" id="tab-import" data-view="import" role="tab" aria-selected="false" aria-controls="view-import" type="button">粘贴导入</button>
+        <button class="tab" id="tab-suppliers" data-view="suppliers" role="tab" aria-selected="false" aria-controls="view-suppliers" type="button">供应商管理</button>
+        <button class="tab" id="tab-turnover" data-view="turnover" role="tab" aria-selected="false" aria-controls="view-turnover" type="button">品种周转</button>
+        <button class="tab" id="tab-settings" data-view="settings" role="tab" aria-selected="false" aria-controls="view-settings" type="button">设置</button>
+      </nav>
+      <div class="topbar-status">
+        <span id="saveBadge" class="save-badge" role="status" aria-live="polite">本地存储 · 自动保存</span>
+      </div>
+    </div>
+  </header>
+
+  <div id="sampleBanner" class="banner" role="status" hidden>
+    <div class="banner-inner">
+      <span class="banner-tag">示例</span>
+      <span class="banner-text">当前包含以「示例·」开头的示例公司数据，仅用于体验功能，不代表真实经营数据。</span>
+      <button class="btn btn-sm" type="button" data-action="clear-sample">清除示例数据</button>
+    </div>
+  </div>
+
+  <main class="main">
+    <div id="bootState" class="boot-state" role="status">正在读取本地数据…</div>
+
+    <section id="view-dashboard" class="view" role="tabpanel" aria-labelledby="tab-dashboard" hidden></section>
+
+    <section id="view-entry" class="view" role="tabpanel" aria-labelledby="tab-entry" hidden></section>
+
+    <section id="view-import" class="view" role="tabpanel" aria-labelledby="tab-import" hidden>
+      <div class="view-head">
+        <div>
+          <h2 class="view-title">粘贴导入</h2>
+          <p class="view-sub">从 Excel / WPS 复制整块表格（含表头）后粘贴到下方，自动识别宽表与长表，先预览再写入。</p>
+        </div>
+      </div>
+      <div class="import-layout">
+        <div class="panel import-input-panel">
+          <label class="field-label" for="importText">粘贴表格文本（Tab 或逗号分隔）</label>
+          <textarea id="importText" class="import-textarea" rows="12" spellcheck="false" aria-describedby="importFormatHelp" placeholder="从 Excel 复制含表头的区域后粘贴到这里，例如：&#10;公司&#9;月份&#9;销售收入&#9;毛利额&#9;销售回款&#10;示例·华东医药商业&#9;2026-12&#9;30120.5&#9;3210.8&#9;29500"></textarea>
+          <div class="import-actions">
+            <button class="btn btn-sm" type="button" data-action="fill-sample-wide">填入示例（宽表）</button>
+            <button class="btn btn-sm" type="button" data-action="fill-sample-long">填入示例（长表）</button>
+            <button class="btn btn-sm btn-ghost" type="button" data-action="clear-import-text">清空</button>
+          </div>
+          <div class="format-help" id="importFormatHelp">
+            <h3>支持的格式</h3>
+            <ul>
+              <li><strong>宽表：</strong>表头为「公司 | 月份 | 销售收入 | 毛利额 | …」，每行一个公司一个月。</li>
+              <li><strong>长表：</strong>表头为「公司 | 月份 | 指标 | 数值」，每行一个指标值。</li>
+              <li>月份可写 <code>2026-11</code>、<code>2026年11月</code>、<code>202611</code>、<code>2026/11</code>。</li>
+              <li>表头可带单位，如 <code>销售收入(万元)</code>；毛利率、净利率为自动计算指标，导入列会被忽略并提示。</li>
+              <li>未匹配到预设或已有指标的新列会自动创建为自定义指标；公司不存在时自动新增。</li>
+            </ul>
+          </div>
+        </div>
+        <div class="panel import-preview-panel">
+          <div id="importResult"></div>
+          <div id="importPreview" aria-live="polite"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-suppliers" class="view" role="tabpanel" aria-labelledby="tab-suppliers" hidden></section>
+
+    <section id="view-turnover" class="view" role="tabpanel" aria-labelledby="tab-turnover" hidden></section>
+
+    <section id="view-settings" class="view" role="tabpanel" aria-labelledby="tab-settings" hidden></section>
+  </main>
+
+  <dialog id="confirmDialog" class="dialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+    <h2 id="confirmTitle" class="dialog-title">确认</h2>
+    <p id="confirmMessage" class="dialog-message"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="confirmCancel">取消</button>
+      <button type="button" class="btn btn-primary" id="confirmOk">确认</button>
+    </div>
+  </dialog>
+
+  <datalist id="settlementSuggestions">
+    <option value="现款现货"></option>
+    <option value="预付款"></option>
+    <option value="货到付款"></option>
+    <option value="票到付款"></option>
+    <option value="月结30天"></option>
+    <option value="月结45天"></option>
+    <option value="月结60天"></option>
+  </datalist>
+
+  <datalist id="unitSuggestions">
+    <option value="万元"></option>
+    <option value="%"></option>
+    <option value="个"></option>
+    <option value="家"></option>
+    <option value="天"></option>
+    <option value="件"></option>
+    <option value="人"></option>
+  </datalist>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <input type="file" id="kanbanXlsxInput" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden aria-hidden="true" tabindex="-1">
+
+  <script src="data/kanban-seed.js" defer></script>
+  <script src="kanban-import.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
