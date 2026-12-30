@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-把《看板数据.xlsx》聚合为应用可载入的种子数据 src/data/kanban-seed.js。
+把《看板数据.xlsx》聚合为应用可载入的种子数据 src/kanban-seed.js。
+（放在 src/ 根目录而不是 src/data/：NewMax 分享打包会排除名为 data 的目录，
+  否则分享包不含内置种子、对方打开后没有「载入看板原始数据」按钮。）
 
 用法：
     python tools/build_kanban_seed.py "C:/Users/EDY/Desktop/看板数据.xlsx"
@@ -46,7 +48,7 @@ import collections
 import openpyxl
 
 DEFAULT_XLSX = r"C:/Users/EDY/Desktop/看板数据.xlsx"
-OUT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "data", "kanban-seed.js")
+OUT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "kanban-seed.js")
 TERMS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contract_payment_terms.json")
 
 # 门店范围：只统计以下 10 家药房（日销售数据「发货渠道 = 门店」），顺序即界面展示顺序

@@ -1023,7 +1023,7 @@
   }
   async function loadKanbanData() {
     var seed = kanbanSeed();
-    if (!seed) { toast('未找到看板数据文件（src/data/kanban-seed.js）', 'error'); return; }
+    if (!seed) { toast('未找到看板数据文件（src/kanban-seed.js）', 'error'); return; }
     var hasAny = state.suppliers.length > 0 || state.turnItems.length > 0;
     var ct = (seed.meta && seed.meta.contracts) || {};
     var msg = '将载入《' + (seed.meta && seed.meta.source ? seed.meta.source : '看板数据.xlsx') + '》的聚合结果：' + seed.suppliers.length + ' 家供应商（其中 ' + (ct.matchedSuppliers || 0) + ' 家含上游合同付款条款）、' + seed.turnItems.length + ' 个商品周转记录（10 家药房门店口径：中宝业务库存 + 摇钱树可售库存 + 门店剩余可用库存；摇钱树可售库存按门店名称并入分门店明细与门店汇总的门店库存，含 7 天/30 天销量与分门店明细）。';
