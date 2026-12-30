@@ -7,6 +7,7 @@
 
   // ---------------- 常量 ----------------
   var STORE_KEY = 'pharma-metrics-v1';
+  var SHARE_VIEW_URL = 'https://cgcabc.github.io/pharma-metrics-view/';
   var SAMPLE_PREFIX = '示例·';
   var COLORS = ['#0e6b5a', '#2f6fb0', '#b06a1f', '#7a4fa3', '#b0453a', '#3d7f8c', '#6b7d2f', '#9a5a7a'];
 
@@ -3992,23 +3993,19 @@
       toast('导出失败：' + errMsg(e), 'error');
     }
   }
-  async function copyTable() {
-    if (!periodHasData(ui.period)) { toast('当前期间没有可复制的数据', 'error'); return; }
-    var mx = buildSummaryMatrix(ui.period);
-    var tsv = [mx.header].concat(mx.rows).map(function (r) {
-      return r.map(function (c) { return String(c == null ? '' : c).replace(/[\t\r\n]/g, ' '); }).join('\t');
-    }).join('\n');
+  // ---------------- 分享观看链接 ----------------
+  async function copyText(text) {
     var ok = false;
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(tsv);
+        await navigator.clipboard.writeText(text);
         ok = true;
       }
     } catch (e) { ok = false; }
     if (!ok) {
       try {
         var ta = document.createElement('textarea');
-        ta.value = tsv;
+        ta.value = text;
         ta.style.position = 'fixed';
         ta.style.left = '-9999px';
         document.body.appendChild(ta);
@@ -4017,6 +4014,52 @@
         ta.remove();
       } catch (e2) { ok = false; }
     }
+    return ok;
+  }
+  function openShareDialog() {
+    var dlg = document.getElementById('shareDialog');
+    var inp = document.getElementById('shareLinkInput');
+    if (inp) inp.value = SHARE_VIEW_URL;
+    var link = document.getElementById('shareOpenLink');
+    if (link) link.setAttribute('href', SHARE_VIEW_URL);
+    var note = document.getElementById('shareNote');
+    if (note) {
+      var seed = kanbanSeed();
+      var gen = seed && seed.meta && seed.meta.generatedAt ? String(seed.meta.generatedAt) : '';
+      note.textContent = '链接中的数据是只读分享页的看板数据快照' + (gen ? '（生成于 ' + gen + '）' : '') + '；本机新增、编辑或导入的数据不会自动同步到该链接。';
+    }
+    if (dlg) {
+      if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
+      else if (!dlg.open) dlg.setAttribute('open', '');
+    }
+    var cp = document.getElementById('shareCopyBtn');
+    if (cp && cp.focus) cp.focus();
+  }
+  function closeShareDialog() {
+    var dlg = document.getElementById('shareDialog');
+    if (!dlg || !dlg.open) return;
+    if (typeof dlg.close === 'function') dlg.close();
+    else dlg.removeAttribute('open');
+  }
+  async function copyShareLink() {
+    var inp = document.getElementById('shareLinkInput');
+    var url = (inp && inp.value ? inp.value : SHARE_VIEW_URL).trim() || SHARE_VIEW_URL;
+    var ok = await copyText(url);
+    if (ok) {
+      toast('已复制观看页链接，可直接发给对方在浏览器中打开');
+    } else {
+      if (inp) { inp.focus(); if (inp.select) inp.select(); }
+      toast('复制失败：当前环境不允许访问剪贴板，已选中链接，请按 Ctrl+C 复制', 'error');
+    }
+  }
+
+  async function copyTable() {
+    if (!periodHasData(ui.period)) { toast('当前期间没有可复制的数据', 'error'); return; }
+    var mx = buildSummaryMatrix(ui.period);
+    var tsv = [mx.header].concat(mx.rows).map(function (r) {
+      return r.map(function (c) { return String(c == null ? '' : c).replace(/[\t\r\n]/g, ' '); }).join('\t');
+    }).join('\n');
+    var ok = await copyText(tsv);
     if (ok) toast('已复制汇总表，可直接粘贴到 Excel（制表符分隔）');
     else toast('复制失败：当前环境不允许访问剪贴板，请改用「导出 CSV」', 'error');
   }
@@ -4071,8 +4114,19 @@
         case 'clear-turn-colfilters': resetTurnCols(ui.turnover.sub || 'items'); ui.turnover.page = 1; refreshTurnRows(); break;
         case 'load-kanban': loadKanbanData(); break;
         case 'import-kanban-xlsx': openKanbanXlsxPicker(); break;
+        case 'open-share': openShareDialog(); break;
+        case 'close-share': closeShareDialog(); break;
+        case 'copy-share-link': copyShareLink(); break;
       }
     });
+    var shareDlg = document.getElementById('shareDialog');
+    if (shareDlg) {
+      shareDlg.addEventListener('click', function (e) { if (e.target === shareDlg) closeShareDialog(); });
+      shareDlg.addEventListener('close', function () {
+        var sb = document.getElementById('shareBtn');
+        if (sb && sb.focus) { try { sb.focus(); } catch (e) { /* ignore */ } }
+      });
+    }
 
     document.addEventListener('input', function (e) {
       var t = e.target;

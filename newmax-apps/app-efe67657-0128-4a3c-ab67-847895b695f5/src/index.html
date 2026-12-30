@@ -31,6 +31,10 @@
         <button class="tab" id="tab-settings" data-view="settings" role="tab" aria-selected="false" aria-controls="view-settings" type="button">设置</button>
       </nav>
       <div class="topbar-status">
+        <button class="share-btn" id="shareBtn" type="button" data-action="open-share" aria-haspopup="dialog" aria-controls="shareDialog" title="查看并复制只读观看链接">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><path d="M8.6 13.5l6.8 4"></path><path d="M15.4 6.5l-6.8 4"></path></svg>
+          <span>分享</span>
+        </button>
         <span id="saveBadge" class="save-badge" role="status" aria-live="polite">本地存储 · 自动保存</span>
       </div>
     </div>
@@ -98,6 +102,20 @@
     <div class="dialog-actions">
       <button type="button" class="btn" id="confirmCancel">取消</button>
       <button type="button" class="btn btn-primary" id="confirmOk">确认</button>
+    </div>
+  </dialog>
+
+  <dialog id="shareDialog" class="dialog share-dialog" aria-labelledby="shareTitle" aria-describedby="shareDesc">
+    <h2 id="shareTitle" class="dialog-title">分享给他人查看</h2>
+    <p id="shareDesc" class="dialog-message">把下面的只读观看链接发给对方，对方在浏览器中打开即可查看看板数据快照，无需安装 NewMax 或登录。观看页为只读，不能录入或修改。</p>
+    <div class="share-link-row">
+      <input id="shareLinkInput" class="text-input share-link-input" type="text" readonly aria-label="只读观看链接" value="https://cgcabc.github.io/pharma-metrics-view/" spellcheck="false">
+      <button type="button" class="btn btn-primary" id="shareCopyBtn" data-action="copy-share-link">复制链接</button>
+    </div>
+    <p class="share-note" id="shareNote">链接中的数据是只读分享页的看板数据快照；本机新增、编辑或导入的数据不会自动同步到该链接。</p>
+    <div class="dialog-actions">
+      <a class="btn" id="shareOpenLink" href="https://cgcabc.github.io/pharma-metrics-view/" target="_blank" rel="noopener noreferrer">打开观看页 ↗</a>
+      <button type="button" class="btn" id="shareCloseBtn" data-action="close-share">关闭</button>
     </div>
   </dialog>
 

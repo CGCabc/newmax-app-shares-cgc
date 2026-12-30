@@ -35,7 +35,7 @@
 ```txt
 app-efe67657-0128-4a3c-ab67-847895b695f5/
   newmax.app.json        清单：名称、图标 symbol:bar_chart:teal、requiredCapabilities [ai.chat, data.kv]
-  REQUIREMENTS.md        需求 R1–R16、假设、能力映射
+  REQUIREMENTS.md        需求 R1–R24、假设、能力映射
   DESIGN_SYSTEM.md       「精算账簿」视觉规范
   BUILD_PLAN.md          本文件
   ACCEPTANCE.md          验收清单与实测记录
@@ -130,3 +130,5 @@ app-efe67657-0128-4a3c-ab67-847895b695f5/
 - [x] 分享兼容（2026-12-30）：内置种子由 src/data/kanban-seed.js 移到 src/kanban-seed.js（避开分享打包排除的 data 目录），index.html / app.js / build 脚本与文档路径同步；重新生成 md5 不变；按分享打包规则复刻检查种子会被包含；preview/evaluate 验证 window.KANBAN_SEED 加载与空状态「载入看板原始数据（85 家）」按钮
 - [x] 只读分享观看页（2026-12-30）：tools/build_share_viewer.py 生成 share/index.html（3.47 MB）并发布 GitHub Pages https://cgcabc.github.io/pharma-metrics-view/；iframe 渲染实测 KPI / 合计 / 搜索 / 排序 / 目标天数 / 门店筛选与主应用口径一致；公开链接 HTTP 200 且内容 sha256 与本地一致
 - [x] 供应商「单据类型」与「供应商付款时长」（2026-12-30）：种子 / 导入器 / 应用 / 观看页同步支持「付款时长」表；64 / 85 家（对公付款 26、预付款 38；付款时长 1.0–7.0 天、平均 3.2 天），21 家「—」；列筛选 / 表单 / 导出 CSV / 口径说明 / 迁移 / 导入沿用验证通过；观看页更新并发布（bb1cf48）
+
+- [x] 顶栏「分享」入口（2026-12-30，版本 0.16.0）：`src/index.html` 顶栏 `.topbar-status` 增加 `#shareBtn`（「分享」胶囊按钮）与 `<dialog id="shareDialog">`（只读观看链接输入框、复制链接、快照说明、打开观看页、关闭）；`src/styles.css` 增加 `.share-btn` / `.share-dialog` / `.share-link-row` / `.share-link-input` / `.share-note` 样式；`src/app.js` 增加 `SHARE_VIEW_URL` 常量、`copyText`（复用给复制表格）、`openShareDialog` / `closeShareDialog` / `copyShareLink` 与事件（打开、复制、关闭、遮罩关闭、关闭后焦点回归）；真实窗口验证（preview / evaluate / inspect_app_ui）
