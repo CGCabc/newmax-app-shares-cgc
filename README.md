@@ -23,7 +23,7 @@
 - 版本 / Version: 0\.8\.0
 - NewMax runtime: ^1\.0\.0
 - 权限 / Permissions: ai\.chat, data\.kv
-- [本次发布 / Release](https://github.com/CGCabc/newmax-app-shares-cgc/releases/tag/app-e30ef4c2-43f5-4597-80d2-02f64b3d6d75)
+- [本次发布 / Release](https://github.com/CGCabc/newmax-app-shares-cgc/releases/tag/app-4b88ef09-fa3a-4482-ba28-b45618647ca5)
 
 ## 安装 / Install
 
@@ -33,7 +33,7 @@
 4. 检查来源与权限后，点击「信任并安装」。 / Review the publisher and permissions, then choose Trust and install.
 
 ```text
-NEWMAX-APP:1:CGCabc/newmax-app-shares-cgc/app-e30ef4c2-43f5-4597-80d2-02f64b3d6d75:856d9060f4e8d597738486805bc1799f8e9d7ae43347af021493f0b691023a7a
+NEWMAX-APP:1:CGCabc/newmax-app-shares-cgc/app-4b88ef09-fa3a-4482-ba28-b45618647ca5:856d9060f4e8d597738486805bc1799f8e9d7ae43347af021493f0b691023a7a
 ```
 
 无需 GitHub 登录；安装后需手动打开应用。口令对应此版本，旧口令不会自动升级。
