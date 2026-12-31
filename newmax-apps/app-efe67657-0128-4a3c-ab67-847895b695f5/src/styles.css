@@ -811,6 +811,53 @@ table.data-table { width: 100%; border-collapse: separate; border-spacing: 0; fo
   .share-link-input { flex: 1 1 100%; }
 }
 
+/* ---------- 顶栏「手动更新」按钮 / 手动更新对话框 / 观看页同步状态 ---------- */
+.manual-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--ease), border-color var(--ease), color var(--ease);
+}
+.manual-btn:hover { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-ink); }
+.manual-btn:active { background: #d3e9e1; }
+.manual-btn:disabled { opacity: .65; cursor: progress; }
+.manual-btn svg { flex: 0 0 auto; }
+.manual-btn.busy svg { animation: manual-spin .9s linear infinite; }
+@keyframes manual-spin { to { transform: rotate(360deg); } }
+.manual-dialog { width: min(600px, calc(100vw - 32px)); }
+.manual-dialog a.btn { text-decoration: none; }
+.manual-body { margin-top: 4px; }
+.manual-status { border: 1px solid var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 13px; line-height: 1.6; }
+.manual-status-warn { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn); }
+.manual-grid { display: grid; grid-template-columns: 92px 1fr; gap: 6px 12px; margin: 12px 0 0; font-size: 13px; }
+.manual-grid dt { color: var(--ink-3); }
+.manual-grid dd { margin: 0; color: var(--ink); line-height: 1.55; }
+.manual-sync { margin-top: 12px; padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-2); font-size: 13px; line-height: 1.6; color: var(--ink-2); }
+.manual-sync-synced { border-color: var(--accent-line); background: #f1f8f5; color: var(--accent-ink); }
+.manual-sync-failed { border-color: var(--danger-line); background: var(--danger-bg); color: var(--danger); }
+.manual-sync-stale { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn); }
+.manual-sync-url { font-family: "Cascadia Mono", Consolas, "Courier New", monospace; font-size: 12px; word-break: break-all; }
+.manual-hint { margin-top: 10px; font-size: 12px; color: var(--ink-3); line-height: 1.65; }
+.sync-banner { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface); font-size: 13px; line-height: 1.6; color: var(--ink-2); }
+.sync-banner a { color: var(--accent-ink); font-weight: 600; white-space: nowrap; }
+.sync-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: var(--ink-3); }
+.sync-banner-ok { border-color: var(--accent-line); background: #f1f8f5; }
+.sync-banner-ok .sync-dot { background: var(--up); }
+.sync-banner-warn { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn); }
+.sync-banner-warn .sync-dot { background: #c98a12; }
+.sync-banner-bad { border-color: var(--danger-line); background: var(--danger-bg); color: var(--danger); }
+.sync-banner-bad .sync-dot { background: var(--danger); }
+
 /* ---------- 供应商管理 / 品种周转 ---------- */
 .head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .form-panel { border-color: var(--accent-line); background: #fbfdfc; }
@@ -880,6 +927,12 @@ table.data-table { width: 100%; border-collapse: separate; border-spacing: 0; fo
 .contract-textarea { min-height: 54px; resize: vertical; line-height: 1.5; }
 .note-cell { max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
 .action-cell { white-space: nowrap; }
+/* 供应商台账（《供应商台账》10 列 + 操作）：收紧单元格内边距，1087px 窗口下完整显示不出现横向滚动 */
+.supplier-table th, .supplier-table td { padding: 8px 7px; }
+.supplier-table thead th.col-company, .supplier-table tbody th.col-company { padding-left: 12px; padding-right: 8px; }
+.supplier-table .col-company { min-width: 150px; max-width: 230px; }
+.supplier-table .btn-sm { padding: 0 8px; }
+.supplier-table .col-filter-row th.col-filter-cell { padding: 4px 3px 6px; }
 .bar-fill.zero { min-width: 0; }
 .bar-list.compact .bar-row { grid-template-columns: 96px minmax(0, 1fr) auto; }
 .turn-table thead th:last-child { position: sticky; right: 0; z-index: 2; background: #f3f7f5; box-shadow: -1px 0 0 var(--line); }
@@ -1020,7 +1073,7 @@ table.data-table { width: 100%; border-collapse: separate; border-spacing: 0; fo
   .channel-fields { grid-template-columns: 1fr; }
   .head-actions { width: 100%; }
 }
-@media (max-width: 860px) {
+@media (max-width: 1080px) {
   .topbar-inner { flex-wrap: wrap; gap: 4px 14px; padding: 8px 16px 0; }
   .brand { height: 40px; }
   .topbar-status { height: 40px; }
@@ -1053,3 +1106,19 @@ table.data-table { width: 100%; border-collapse: separate; border-spacing: 0; fo
 .turn-detail-table thead th:last-child, .turn-stores-table thead th:last-child { position: static; box-shadow: none; background: var(--surface-2); }
 .turn-detail-table tfoot td:last-child, .turn-stores-table tfoot td:last-child { position: static; box-shadow: none; background: #ecf5f1; }
 .turn-stores-table tbody tr:hover th.col-company { background: var(--surface); }
+
+/* ---------- 每日导出数据视图 ---------- */
+.daily-table { min-width: 1180px; }
+.daily-table thead th:last-child { position: static; box-shadow: none; background: var(--surface-2); }
+.daily-date-cell { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.daily-file-cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.daily-file-sub { display: block; font-size: 11px; font-weight: 400; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.daily-table td { white-space: nowrap; }
+.daily-table tbody td.daily-file-cell { white-space: nowrap; }
+
+@media (max-width: 1240px) {
+  .topbar-inner { gap: 10px; padding: 0 16px; }
+  .tab { padding: 0 8px; font-size: 13px; }
+  .save-badge { padding: 4px 8px; font-size: 11.5px; }
+  .manual-btn, .share-btn { padding: 0 9px 0 8px; }
+}

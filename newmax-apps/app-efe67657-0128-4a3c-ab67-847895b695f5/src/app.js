@@ -62,7 +62,7 @@
   // ---------------- 表格列筛选（供应商管理 / 品种周转）：每列表头下方一个筛选控件 ----------------
   //   文本列：包含匹配；枚举列（负责人 / 定位 / 门店）：下拉；数值列：数字（精确）、最小-最大、>=n、>n、<=n、<n。
   function defaultSupplierCols() {
-    return { name: '', owner: 'all', varietyCount: '', amount: '', arrivalDays: '', paymentDays: '', docType: 'all', payDuration: '', settlement: '', note: '' };
+    return { name: '', varietyCount: '', amount: '', payMethod: 'all', creditLimit: '', paymentDays: '', nextPayMethod: 'all', nextCreditLimit: '', nextPaymentDays: '' };
   }
   function defaultSupplierUi() {
     return { q: '', pos: 'all', cols: defaultSupplierCols(), formOpen: false, editingId: null };
@@ -185,9 +185,10 @@
     opts.push(['none', '未标注']);
     return opts;
   }
-  function docTypeFilterOptions() {
+  // 供应商列下拉筛选（付款方式 / 27年付款方式）：按当前供应商档案中有值的取值列出，另加「未填」
+  function payMethodFilterOptions(field) {
     var counts = {};
-    (state.suppliers || []).forEach(function (s) { var t = String(s.docType || '').trim(); if (t) counts[t] = (counts[t] || 0) + 1; });
+    (state.suppliers || []).forEach(function (s) { var t = String(s[field] || '').trim(); if (t) counts[t] = (counts[t] || 0) + 1; });
     var names = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a] || a.localeCompare(b, 'zh-CN'); });
     var opts = [['all', '全部']];
     names.forEach(function (n) { opts.push([n, n]); });
@@ -237,19 +238,18 @@
       refreshTurnRows();
     }
   }
-  // 供应商列筛选匹配
+  // 供应商列筛选匹配（《供应商台账》10 列）
   function supplierColsMatch(s) {
     var f = supCols();
     if (!textIncludes(s.name, f.name)) return false;
-    if (!matchOwnerFilter(s.owner, f.owner)) return false;
-    if (!textIncludes(s.settlement, f.settlement)) return false;
-    if (!textIncludes(s.note, f.note)) return false;
     if (!matchNumFilter(s.varietyCount, f.varietyCount)) return false;
     if (!matchNumFilter(s.amount, f.amount)) return false;
-    if (!matchNumFilter(s.arrivalDays, f.arrivalDays)) return false;
+    if (!matchOwnerFilter(s.payMethod, f.payMethod)) return false;
+    if (!matchNumFilter(s.creditLimit, f.creditLimit)) return false;
     if (!matchNumFilter(s.paymentDays, f.paymentDays)) return false;
-    if (!matchOwnerFilter(s.docType, f.docType)) return false;
-    if (!matchNumFilter(s.payDurationDays, f.payDuration)) return false;
+    if (!matchOwnerFilter(s.nextPayMethod, f.nextPayMethod)) return false;
+    if (!matchNumFilter(s.nextCreditLimit, f.nextCreditLimit)) return false;
+    if (!matchNumFilter(s.nextPaymentDays, f.nextPaymentDays)) return false;
     return true;
   }
   // 品种周转（商品维度）列筛选匹配
@@ -358,6 +358,11 @@
   function formatTime(ts) {
     var d = new Date(ts);
     return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+  function fmtLocalDateTime(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso || '');
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
   }
   function round2(v) { return Math.round(v * 100) / 100; }
   function round1(v) { return Math.round(v * 10) / 10; }
@@ -518,6 +523,22 @@
     if (raw.meta && raw.meta.importMeta && typeof raw.meta.importMeta === 'object' && raw.meta.importMeta.summary && Array.isArray(raw.meta.importMeta.stores)) {
       meta.importMeta = raw.meta.importMeta;
     }
+    if (raw.meta && raw.meta.dailySales && typeof raw.meta.dailySales === 'object') {
+      var rds = raw.meta.dailySales;
+      meta.dailySales = {
+        updatedAt: String(rds.updatedAt || ''),
+        salesRange: String(rds.salesRange || ''),
+        sales7Range: String(rds.sales7Range || ''),
+        salesFile: String(rds.salesFile || ''),
+        salesDateLast: String(rds.salesDateLast || ''),
+        generatedAt: String(rds.generatedAt || ''),
+        total7: nonNegValue(rds.total7),
+        total30: nonNegValue(rds.total30),
+        count: nonNegValue(rds.count),
+        appliedAt: String(rds.appliedAt || ''),
+        baseline: !!rds.baseline
+      };
+    }
     return {
       version: 1, companies: companies, metrics: metrics, records: records,
       suppliers: sanitizeSupplierList(raw.suppliers),
@@ -541,19 +562,15 @@
       list.push({
         id: id,
         name: String(s.name).trim(),
-        owner: String(s.owner || '').trim(),
-        arrivalDays: nonNegValue(s.arrivalDays),
-        paymentDays: nonNegValue(s.paymentDays),
-        docType: s.docType === undefined ? undefined : String(s.docType || '').trim(),
-        payDurationDays: s.payDurationDays === undefined ? undefined : nonNegValue(s.payDurationDays),
-        settlement: String(s.settlement || '').trim(),
+        positions: pos,
         varietyCount: nonNegValue(s.varietyCount),
         amount: nonNegValue(s.amount),
-        positions: pos,
-        note: String(s.note || '').trim(),
-        contractTerms: String(s.contractTerms || '').trim(),
-        contractFile: String(s.contractFile || '').trim(),
-        paymentBasis: s.paymentBasis === 'contract' ? 'contract' : (s.paymentBasis === 'estimate' ? 'estimate' : '')
+        payMethod: String(s.payMethod || '').trim(),
+        creditLimit: nonNegValue(s.creditLimit),
+        paymentDays: nonNegValue(s.paymentDays),
+        nextPayMethod: String(s.nextPayMethod || '').trim(),
+        nextCreditLimit: nonNegValue(s.nextCreditLimit),
+        nextPaymentDays: nonNegValue(s.nextPaymentDays)
       });
     });
     return list;
@@ -977,27 +994,30 @@
     var m = activeSeedMeta();
     if (!m) return '';
     var sm = m.summary || {};
-    var ct = (m.contracts && typeof m.contracts === 'object') ? m.contracts : {};
     var ownerSkipRows = (typeof m.ownerSkippedRows === 'number') ? m.ownerSkippedRows : (typeof sm.ownerSkippedRows === 'number' ? sm.ownerSkippedRows : 0);
     var ownerSkipNote = '对码表中睿择编码（B 列）为空的行不计负责人' + (ownerSkipRows > 0 ? '（当前 ' + fmtNum(ownerSkipRows, 0, 0) + ' 行）' : '');
-    var payNote = (kind === 'suppliers' && (m.paymentSheet || sm.sup_withDocType))
-      ? '<li><strong>单据类型 / 供应商付款时长：</strong>取自「' + escapeHtml(m.paymentSource || '妙答原始数据.xlsx') + '」的「付款时长」表（' + fmtNum(sm.pay_duration_rows || 0, 0, 0) + ' 条单据，其中已支付 ' + fmtNum(sm.pay_duration_paidRows || 0, 0, 0) + ' 条），按「收款方」匹配供应商（' + fmtNum(sm.sup_withDocType || 0, 0, 0) + ' / ' + fmtNum(sm.suppliers || 0, 0, 0) + ' 家有单据）：<strong>单据类型</strong>取该供应商最新一张单据（按「首次提单日期」，同日按单据编号）的「单据类型」；<strong>供应商付款时长</strong> = 该供应商所有已支付单据（「支付日期」有值）的（支付日期 − 首次提单日期）时间差换算为天的平均值，保留 1 位小数；无单据或只有未支付单据时显示「—」，可在「编辑」中维护。</li>'
-      : '';
     var items;
     if (kind === 'suppliers') {
-      items =
-        '<li><strong>数据来源：</strong>《' + escapeHtml(m.source || '看板数据.xlsx') + '》的「采购 入库日期」（' + escapeHtml(m.purchaseRange || '') + '）与「供应商情况」工作表，按采购入库表的「供货单位」汇总为 ' + fmtNum(sm.suppliers || 0, 0, 0) + ' 家（其中 ' + fmtNum((sm.suppliers || 0) - (sm.sup_withArrival || 0), 0, 0) + ' 家仅见于供应商情况表、未发生购进）。</li>' +
-        '<li><strong>负责人（采购负责人）：</strong>取自对码表「' + escapeHtml(m.ownerSheet || '对码关系 / 中宝睿择对码表和负责人') + '」的「采购负责人」，按「供货单位」匹配供应商名称（' + ownerSkipNote + '）：' + fmtNum(sm.sup_withOwner || 0, 0, 0) + ' / ' + fmtNum(sm.suppliers || 0, 0, 0) + ' 家供应商有负责人（同一供应商对应多个负责人时合并显示），其余留空，可在「编辑」中维护。</li>' +
-        payNote +
-        '<li><strong>报货在途天数：</strong>「购进 · 正式」单据的 制单日期（视为品种入库日期）− 采购订单日期 的平均天数，保留 1 位小数；没有购进单据时留空。</li>' +
-        '<li><strong>规模：</strong>「购进 · 正式」单据的品种数量（按商品编码去重）与含税金额合计（万元）。</li>' +
-        (ct.matchedSuppliers
-          ? '<li><strong>付款条款（上游合同）：</strong>逐份识别《' + escapeHtml(ct.source || '上游合同（双方盖章）') + '》' + fmtNum(ct.contractCount || 0, 0, 0) + ' 份合同并人工核对勾选项与手写天数（' + escapeHtml(ct.updatedAt || '') + ' 更新）：' + fmtNum(ct.matchedSuppliers || 0, 0, 0) + ' 家供应商匹配到合同，其中 ' + fmtNum(ct.byContract || 0, 0, 0) + ' 家由合同明确账期（付款周期标「合同」）；其余沿用「供应商情况」表按结算方式估算（月结、账期30天 → 30 天；电汇承兑 60天 → 60 天；货到付款、预付款 → 0 天），标「估算」。</li>' +
-            (ct.rules && ct.rules.length ? '<li><strong>合同折算规则：</strong>' + ct.rules.map(escapeHtml).join(' ') + '</li>' : '') +
-            '<li><strong>合同条款 / 文件：</strong>悬停「付款周期」「结算方式」可看合同条款原文要点；「付款依据 / 备注」列显示对应合同文件；完整条款可在「编辑」或导出的 CSV 中查看。</li>'
-          : '<li><strong>结算方式 / 付款周期：</strong>取自「供应商情况」表；付款周期按结算方式估算（月结、账期30天 → 30 天；电汇承兑 60天 → 60 天；货到付款、预付款 → 0 天），可在编辑中修正。</li>') +
-        '<li><strong>定位：</strong>按名称与供货厂家关系自动初判——供货商品的生产厂家即本供应商 → 药企；名称含九州通、英特、华东医药、阿里健康、华润、国药等 → 大流通；其余 → 批发；贴牌、乐药无数据依据，留待手工标注。</li>';
+      var lgMeta = (m.supplierLedger && typeof m.supplierLedger === 'object') ? m.supplierLedger : {};
+      var lgSrc = lgMeta.source || '';
+      var payDist = sm.sup_payMethod || {};
+      var payTxt = Object.keys(payDist).map(function (k) { return escapeHtml(k) + ' ' + fmtNum(payDist[k], 0, 0) + ' 家'; }).join('、');
+      var nextDist = sm.sup_nextPayMethod || {};
+      var nextTxt = Object.keys(nextDist).map(function (k) { return escapeHtml(k) + ' ' + fmtNum(nextDist[k], 0, 0) + ' 家'; }).join('、');
+      if (lgSrc && !lgMeta.inherited) {
+        items =
+          '<li><strong>数据来源（供应商管理 10 列）：</strong>内置种子取自《' + escapeHtml(lgSrc) + '》的「' + escapeHtml(lgMeta.sheet || '供应商台账') + '」表（' + fmtNum(lgMeta.rows || 0, 0, 0) + ' 家，匹配 ' + fmtNum(lgMeta.matched || 0, 0, 0) + ' 家）：供应商、定位、品种数量（个）、规模金额（万元）、付款方式、账期额度（万）、付款周期（天）、27年付款方式、27年账期额度、27年付款周期；各列以表格原值为准，可在「编辑」中修改。</li>' +
+          '<li><strong>每日入库单仍会覆盖规模金额 / 品种数量：</strong>每天 08:00 中宝入库单更新（<code>tools/daily_zb_update.py</code>；日销售 / 摇钱树脚本重算时也沿用最近一次入库单缓存）会把「规模金额」按「购进 · 正式」入库单的含税金额合计（万元）、「品种数量」按「购进 · 正式」单据商品编码去重重新计算并覆盖当前值；「定位、付款方式、账期额度、付款周期、27年付款方式、27年账期额度、27年付款周期」不会被入库单覆盖，始终取供应商台账（<code>tools/供应商台账_*.xlsx</code>）的值。</li>' +
+          '<li><strong>台账更新方式：</strong>把新的《供应商台账_YYYY-MM-DD.xlsx》放到 <code>tools/</code> 目录（脚本自动取文件名日期最新的一份），重新运行 <code>python -I -X utf8 tools/build_kanban_seed.py "&lt;看板数据.xlsx&gt;" … --ledger-amounts</code> 即可用台账值替换（带 --ledger-amounts 时规模金额 / 品种数量取台账值）；也可在本页「编辑」中逐家修改。</li>' +
+          '<li><strong>当前分布：</strong>付款方式：' + (payTxt || '—') + '；27年付款方式：' + (nextTxt || '—') + '；账期额度合计 ' + fmtNum(sm.sup_creditLimitSum || 0, 2, 2) + ' 万元，27年账期额度合计 ' + fmtNum(sm.sup_nextCreditLimitSum || 0, 2, 2) + ' 万元。</li>';
+      } else {
+        items =
+          '<li><strong>数据来源（供应商管理 10 列）：</strong>本次导入的表格（《' + escapeHtml(m.source || '看板数据.xlsx') + '》）不含供应商台账列；' +
+          (lgSrc ? '付款方式、账期额度、付款周期、27年付款方式、27年账期额度、27年付款周期沿用《' + escapeHtml(lgSrc) + '》台账的已有值（按供应商名称匹配），' : '付款方式、账期额度、付款周期、27年付款方式、27年账期额度、27年付款周期沿用导入前供应商档案中的已有值（按供应商名称匹配），') +
+          '「定位」优先沿用原值（无原值时按采购关系推断），「品种数量」「规模金额」按「购进 · 正式」单据重算（每天 08:00 入库单更新同样会覆盖这两列）。</li>';
+      }
     } else {
+      var dsMeta = dailySalesMeta();
       var storeNames = (Array.isArray(m.stores) ? m.stores : []);
       var storeCount = storeNames.length || 10;
       var amtSourceCur = m.amountSource || sm.turn_amtSource || '';
@@ -1014,11 +1034,30 @@
       } else {
         amtNote = '当前数据未含金额列，已按成本价（进价）折算：期末库存金额 = 库存 × 进价、期初库存金额 = 期末库存金额、周期销售金额 = 30 天销量 × 进价、销售周期天数 = 30；进价依次取中宝库存「最近进价」→ 采购表最近一笔「购进 · 正式」含税单价 → 摇钱树「上次补货价格」（或 库存金额 ÷ 可售库存）。已折算 ' + fmtNum(amtWith, 0, 0) + ' 个商品，其余 ' + fmtNum(Math.max(0, (sm.turnItems || 0) - amtWith), 0, 0) + ' 个商品缺进价，周转显示「—」；导入含「期初库存金额、期末库存金额、周期销售金额、销售周期天数」列的表格后按表格金额计算。';
       }
+      var salesSourceNote = '<li><strong>日销售数据取数入口：</strong>商家服务中心 → 采购管理 → 「日销售备货需求表」（<code>b.ruizehealth.com/purchase/perDaySellStockupRequirement</code>），按「统计区间」选择<strong>当前日期的近 30 天</strong>（一般从今天往前约 30 天；每日 08:00 自动按当天日期重新导出）点击「导出（带明细）」，导出的表即《' + escapeHtml(m.source || '看板数据.xlsx') + '》的「日销售数据」表（列结构：门店名称、发货渠道、中宝编码、睿择编码、乐药编码、商品信息、安全库存(近7天销量)、安全库存(近30天销量)、库存（仓库/门店剩余可用库存）等）；本应用取其中 ' + fmtNum(storeCount, 0, 0) + ' 家药房「发货渠道 = 汇总」行的近 7 天 / 近 30 天销量与「发货渠道 = 门店」行的剩余可用库存，统计区间随每天导出滚动为「当前日期近 30 天」。</li>';
+      var yqSourceNote = '<li><strong>摇钱树库存取数入口：</strong>乐药供应商服务（<code>isupplier.leyopharm.com/create-supply/create#/</code>）→ 商品管理 → 「品种管理」（运营中品种）→ 点击「导出」，导出的表即《' + escapeHtml(m.source || '看板数据.xlsx') + '》的「摇钱树库存」表（列结构：合作公司、合作仓、本公司商品编码、商品名称、规格、生产厂家、乐药编码、可售库存、库存金额、近7天销量、近30天销量、上次补货价格等，可含「门店名称」）；本应用按乐药编码汇总各合作仓的「可售库存」作为摇钱树库存，并按「门店名称」归属到药房门店（导出表没有「门店名称」列时按底本「合作仓 → 门店名称」对应关系归属）；每日 08:00 自动按当天数据导出更新。</li>';
+      var zbSourceNote = '<li><strong>中宝库存取数入口：</strong>桌面「睿择 ERP 外网客户端」（中宝数智供应链管理系统，Xdwlnet）→ 仓库管理 → 库存管理 → 「商品库存查询」→ 在商品信息表格上<strong>右键 → 文件导出</strong>（Excel2007 .xlsx），导出的表即《' + escapeHtml(m.source || '看板数据.xlsx') + '》的「' + escapeHtml(sm.zbSheet || '中宝库存1229') + '」表（列：商品编码、品名规格、生产企业、单位、包装规格、仓库库存、业务库存、最近进价、国零价、零售编码）；本应用按商品编码（中宝编码）取「业务库存」作为中宝库存，导出前可勾选「显示零库存商品」并点「刷新」以包含零库存商品；每天 08:00 由 NewMax 定时任务调用 <code>tools/zb_desktop_export.py</code> 在客户端中自动完成勾选「显示零库存商品」→ 刷新 → 右键「文件导出」，再由 <code>tools/daily_zb_update.py</code> 重算（导出期间短暂占用鼠标键盘，需客户端已登录）；也可手动导出后运行脚本。</li>';
+      var dsNote = '<li><strong>每日自动更新：</strong>NewMax 每天 <strong>08:00</strong> 按三个数据来源导出重算：① 定时任务在内置浏览器（Profile「商家服务中心」）打开「日销售备货需求表」，按当前日期近 30 天导出后由 <code>tools/daily_sales_update.py</code> 处理；② 定时任务在内置浏览器（Profile「乐药供应商服务」）打开乐药供应商服务 → 商品管理 → 「品种管理」（运营中品种）点击「导出」，由 <code>tools/daily_yq_update.py</code> 处理；③ 定时任务在桌面「睿择 ERP 外网客户端」（中宝数智供应链管理系统，Xdwlnet）中运行 <code>tools/zb_desktop_export.py</code> 自动导出「商品库存查询」（勾选「显示零库存商品」并刷新 → 右键「文件导出」）与「入库单查询」（业务日期近 240 天，勾选 购进 / 购退 / 冲差 / 估价调整（通览用）→ 刷新 → 导出）并另存，再由 <code>tools/daily_zb_update.py</code> 处理（更新中宝库存与供应商入库金额；导出期间会短暂占用鼠标键盘，需客户端已登录且电脑未锁屏）。三个脚本都以《看板数据.xlsx》其余工作表为底本，同时采用最近一次各类导出缓存（<code>latest-sales.xlsx</code> / <code>latest-yq.xlsx</code> / <code>latest-zb.xlsx</code> / <code>latest-inbound.xlsx</code>）合并重算、互不覆盖（共用文件锁串行执行），写入 <code>daily-sales/latest.json</code>；应用启动、窗口获得焦点或每 5 分钟自动读取并更新「品种周转」（有入库单更新时同时更新「供应商」的规模金额 / 品种数量 / 报货在途天数；公司指标不改；手工修改的品种周转记录会被覆盖）。每次更新完成后自动重新生成只读观看页并推送到 GitHub Pages（<code>https://cgcabc.github.io/pharma-metrics-view/</code>，由 <code>tools/publish_share_viewer.py</code> 完成），其他人刷新链接即可看到最新数据；每天导出的汇总记录可在顶栏「每日导出数据」标签中按天查看，顶栏「手动更新」可立即读取最新数据并查看同步状态。' +
+        (dsMeta && dsMeta.updatedAt && !dsMeta.baseline
+          ? ' 最近一次每日更新：<strong>' + escapeHtml(fmtLocalDateTime(dsMeta.updatedAt)) + '</strong>（统计区间 ' + escapeHtml(dsMeta.salesRange || '—') + '，7 天窗口 ' + escapeHtml(dsMeta.sales7Range || '—') + '，' + fmtNum(dsMeta.count || 0, 0, 0) + ' 个商品' + (dsMeta.yqFile ? '；摇钱树导出 ' + escapeHtml(dsMeta.yqFile) + (dsMeta.yqUpdatedAtLocal ? '，' + escapeHtml(fmtLocalDateTime(dsMeta.yqUpdatedAtLocal)) : '') : '') + '）。'
+          : (dsMeta && dsMeta.baseline && dsMeta.updatedAt
+            ? ' 已与每日更新文件对齐（尚未应用新的导出）。'
+            : ' 尚未收到每日更新文件（daily-sales/latest.json）。')) +
+        '</li>';
+      var dsApplied = !!(dsMeta && dsMeta.updatedAt && !dsMeta.baseline);
+      var curSales7Range = dsApplied ? (dsMeta.sales7Range || '') : (m.sales7Range || '');
+      var curSalesRange = dsApplied ? (dsMeta.salesRange || '') : (m.salesRange || '');
+      var curSales7Total = (dsApplied && dsMeta.total7 != null) ? dsMeta.total7 : (sm.turn_sales7 || 0);
+      var curSales30Total = (dsApplied && dsMeta.total30 != null) ? dsMeta.total30 : (sm.turn_sales30 || 0);
       items =
+        salesSourceNote +
+        yqSourceNote +
+        zbSourceNote +
+        dsNote +
         '<li><strong>库存来源：</strong>共 ' + fmtNum(sm.turnItems || 0, 0, 0) + ' 个商品——中宝 = 「' + escapeHtml(sm.zbSheet || '中宝库存') + '」表按商品编码（中宝编码）取的「业务库存」；摇钱树 = 「摇钱树库存」表按乐药编码汇总各合作仓的「可售库存」（合计 ' + fmtNum(sm.turn_yqStock || 0, 0, 0) + '），并按该表「门店名称」列归属到对应药房门店（已归属 ' + fmtNum(sm.turn_yqInStore || 0, 0, 0) + '）；门店 = 「日销售数据」表「发货渠道 = 门店」、且门店属于下列 ' + fmtNum(storeCount, 0, 0) + ' 家药房的「库存（仓库/门店剩余可用库存）」（合计 ' + fmtNum(sm.turn_storeStock || 0, 0, 0) + '）。<strong>总库存 = 中宝业务库存 + 摇钱树可售库存 + 门店剩余可用库存</strong>（商品维度各渠道分列，不重复计）。</li>' +
         '<li><strong>门店库存（分门店品种明细 / 门店汇总）：</strong><strong>门店库存 = 该门店「发货渠道 = 门店」剩余可用库存 + 摇钱树表「门店名称」归属到该门店的「可售库存」</strong>（分门店明细门店库存合计 ' + fmtNum(sm.turn_storeDetailStock || 0, 0, 0) + ' = 门店剩余可用 ' + fmtNum(sm.turn_storeStock || 0, 0, 0) + ' + 摇钱树可售 ' + fmtNum(sm.turn_yqInStore || 0, 0, 0) + '；不含中宝；中宝 + 门店库存合计 = 总库存）。分门店明细与导出中用「其中门店剩余可用」「其中摇钱树可售」分别记录两部分（悬停「门店库存」看拆分）；摇钱树表「门店名称」为 ' + fmtNum(sm.turn_yqStoreSeen || 0, 0, 0) + ' 家药房（其余药房无摇钱树库存），未归属到 10 家药房的摇钱树库存为 ' + fmtNum(sm.turn_yqOtherStock || 0, 0, 0) + '。</li>' +
         '<li><strong>药房范围（' + fmtNum(storeCount, 0, 0) + ' 家）：</strong>' + (storeNames.length ? storeNames.map(escapeHtml).join('、') : '山东、沈阳、广州佑安、重庆、厦门、金华、苏州、北京、长沙、遵义定惠/佑安药房') + '；其它门店（含虚拟门店、外采专用、VIP 店等）不计入。</li>' +
-        '<li><strong>销量：</strong>取上述 ' + fmtNum(storeCount, 0, 0) + ' 家药房「发货渠道 = 汇总」行（= 仓库 + 门店，即每个门店的销量汇总；同门店同商品另有 仓库 / 门店 两行）的两列：「安全库存(近7天销量)」= 最近 7 天（' + escapeHtml(m.sales7Range || '') + '）每日销量之和（合计 ' + fmtNum(sm.turn_sales7 || 0, 0, 0) + '）；「安全库存(近30天销量)」= 近 30 天销量（真正的 30 天窗口，合计 ' + fmtNum(sm.turn_sales30 || 0, 0, 0) + '；表内日期列 ' + escapeHtml(m.salesRange || '') + ' 起点晚于 30 天窗口，比 30 天列少数天）。门店剩余可用库存取「发货渠道 = 门店」的「库存（仓库/门店剩余可用库存）」。摇钱树表自带的近 7 天 / 近 30 天销量不计入。</li>' +
+        '<li><strong>销量：</strong>取上述 ' + fmtNum(storeCount, 0, 0) + ' 家药房「发货渠道 = 汇总」行（= 仓库 + 门店，即每个门店的销量汇总；同门店同商品另有 仓库 / 门店 两行）的两列：「安全库存(近7天销量)」= 最近 7 天（' + escapeHtml(curSales7Range) + '）每日销量之和（合计 ' + fmtNum(curSales7Total, 0, 0) + '）；「安全库存(近30天销量)」= 近 30 天销量（真正的 30 天窗口，合计 ' + fmtNum(curSales30Total, 0, 0) + '；表内日期列 ' + escapeHtml(curSalesRange) + ' 起点晚于 30 天窗口，比 30 天列少数天）。门店剩余可用库存取「发货渠道 = 门店」的「库存（仓库/门店剩余可用库存）」。摇钱树表自带的近 7 天 / 近 30 天销量不计入。</li>' +
         '<li><strong>周转天数（金额口径）：</strong>（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数。' + amtNote + '合计 / KPI / 门店汇总的周转天数按销售金额日均加权：Σ 平均库存金额 ÷ Σ（周期销售金额 ÷ 销售周期天数）；无周期销售金额或未取得金额数据时不计算（显示「—」）。</li>' +
         '<li><strong>补货建议：</strong>max(0, ⌈目标库存天数 × 日均销量 − 库存⌉)：按 7 天口径的日均 = 7 天有效日均（7 天销量 ÷ 有效天数），按 30 天口径的日均 = 30 天销量 ÷ 30；目标库存天数可在页面调整（默认 ' + fmtNum(m.targetDays || sm.turn_targetDays || 30, 0, 0) + ' 天）。商品维度用总库存与 10 家门店合计销量，分门店明细用该门店库存（= 该门店剩余可用库存 + 摇钱树表「门店名称」归属到该门店的可售库存）与门店销量（门店有效天数 = 该门店该商品最近 7 天有销量的天数）。</li>' +
         '<li><strong>商品匹配：</strong>中宝库存按中宝编码、摇钱树按乐药编码（其次「本公司商品编码」= 中宝编码）匹配日销售商品；匹配不到日销售的中宝/摇钱树商品单独成行；同一编码对应多个商品时归入 10 家门店销量最大的商品，不重复计库存。</li>' +
@@ -1029,7 +1068,11 @@
       items = '<li><strong>表格导入：</strong>本数据由「' + escapeHtml(m.source || '') + '」在本机解析并按看板口径重新计算（不上传网络），覆盖了当时的供应商与品种周转；可在「供应商管理」「品种周转」或「设置」中重新导入更新后的表格。</li>' + items;
     }
     var stamp = '';
-    if (m.importedAt) {
+    var _dsStamp = dailySalesMeta();
+    if (kind !== 'suppliers' && _dsStamp && _dsStamp.updatedAt && !_dsStamp.baseline) {
+      stamp = '每日更新于 ' + fmtLocalDateTime(_dsStamp.updatedAt) + ' · 统计区间 ' + (_dsStamp.salesRange || '—');
+    }
+    if (!stamp && m.importedAt) {
       var idt = new Date(m.importedAt);
       if (!isNaN(idt.getTime())) stamp = '导入于 ' + idt.getFullYear() + '-' + pad2(idt.getMonth() + 1) + '-' + pad2(idt.getDate()) + ' ' + pad2(idt.getHours()) + ':' + pad2(idt.getMinutes());
     }
@@ -1043,8 +1086,8 @@
     var seed = kanbanSeed();
     if (!seed) { toast('未找到看板数据文件（src/kanban-seed.js）', 'error'); return; }
     var hasAny = state.suppliers.length > 0 || state.turnItems.length > 0;
-    var ct = (seed.meta && seed.meta.contracts) || {};
-    var msg = '将载入《' + (seed.meta && seed.meta.source ? seed.meta.source : '看板数据.xlsx') + '》的聚合结果：' + seed.suppliers.length + ' 家供应商（其中 ' + (ct.matchedSuppliers || 0) + ' 家含上游合同付款条款）、' + seed.turnItems.length + ' 个商品周转记录（10 家药房门店口径：中宝业务库存 + 摇钱树可售库存 + 门店剩余可用库存；摇钱树可售库存按门店名称并入分门店明细与门店汇总的门店库存，含 7 天/30 天销量与分门店明细）。';
+    var lg = (seed.meta && seed.meta.supplierLedger) || {};
+    var msg = '将载入《' + (seed.meta && seed.meta.source ? seed.meta.source : '看板数据.xlsx') + '》的聚合结果：' + seed.suppliers.length + ' 家供应商（供应商管理 10 列' + (lg.source ? '取自《' + lg.source + '》' : '') + '）、' + seed.turnItems.length + ' 个商品周转记录（10 家药房门店口径：中宝业务库存 + 摇钱树可售库存 + 门店剩余可用库存；摇钱树可售库存按门店名称并入分门店明细与门店汇总的门店库存，含 7 天/30 天销量与分门店明细）。';
     if (hasAny) msg += '\n当前已有的 ' + state.suppliers.length + ' 家供应商与 ' + state.turnItems.length + ' 个品种周转记录（含手工修改与示例）将被覆盖；公司指标数据不受影响。';
     if (state.meta && state.meta.importMeta) msg += '\n当前正在使用导入的表格「' + (state.meta.importMeta.source || '') + '」，载入后将恢复为内置的《' + (seed.meta && seed.meta.source ? seed.meta.source : '看板数据.xlsx') + '》聚合结果。';
     var ok = await confirmDialog({
@@ -1060,7 +1103,12 @@
       state.meta = state.meta || {};
       state.meta.turnVersion = seed.meta.turnVersion;
     }
+    if (seed.meta && typeof seed.meta.supplierSchema === 'number') {
+      state.meta = state.meta || {};
+      state.meta.supplierSchema = seed.meta.supplierSchema;
+    }
     if (state.meta) delete state.meta.importMeta;
+    await markDailySalesBaseline();
     ui.suppliers = defaultSupplierUi();
     ui.turnover = defaultTurnUi();
     await flushSave();
@@ -1069,24 +1117,446 @@
     updateSampleBanner();
   }
 
+  // ---------------- 每日数据自动更新（日销售数据 + 摇钱树库存） ----------------
+  // NewMax 两个定时任务每天 08:00 各运行一次：
+  //   ① 商家服务中心「日销售备货需求表」按当前日期近 30 天导出 → tools/daily_sales_update.py；
+  //   ② 乐药供应商服务「商品管理 → 品种管理（运营中品种）」导出 → tools/daily_yq_update.py；
+  // 两个脚本合并重算后写入同一个 <appData>/daily-sales/latest.json（并按天汇总 history.json）；
+  // 应用在启动 / 窗口获得焦点 / 每 5 分钟自动读取，有新数据时替换「品种周转」（不改供应商与公司指标）。
+  var DAILY_SALES_FILE = 'daily-sales/latest.json';
+  var DAILY_CHECK_MS = 5 * 60 * 1000;
+  var dailyCheckBusy = false;
+  function dailySalesMeta() {
+    return (state && state.meta && state.meta.dailySales && typeof state.meta.dailySales === 'object') ? state.meta.dailySales : null;
+  }
+  function dailyPayloadMeta(payload) {
+    return {
+      updatedAt: String(payload.updatedAt || ''),
+      salesRange: String(payload.salesRange || ''),
+      sales7Range: String(payload.sales7Range || ''),
+      salesFile: String(payload.salesFile || ''),
+      salesDateLast: String(payload.salesDateLast || ''),
+      salesUpdatedAtLocal: String(payload.salesUpdatedAtLocal || ''),
+      yqFile: String(payload.yqFile || ''),
+      yqSheet: String(payload.yqSheet || ''),
+      yqRows: nonNegValue(payload.yqRows),
+      yqUpdatedAtLocal: String(payload.yqUpdatedAtLocal || ''),
+      zbFile: String(payload.zbFile || ''),
+      zbSheet: String(payload.zbSheet || ''),
+      zbRows: nonNegValue(payload.zbRows),
+      zbUpdatedAtLocal: String(payload.zbUpdatedAtLocal || ''),
+      inboundFile: String(payload.inboundFile || ''),
+      inboundRows: nonNegValue(payload.inboundRows),
+      inboundUpdatedAtLocal: String(payload.inboundUpdatedAtLocal || ''),
+      suppliersUpdatedAtLocal: String(payload.suppliersUpdatedAtLocal || ''),
+      generatedAt: String(payload.generatedAt || ''),
+      total7: nonNegValue(payload.salesTotal7),
+      total30: nonNegValue(payload.salesTotal30),
+      count: nonNegValue(payload.count)
+    };
+  }
+  async function readDailySalesFile() {
+    var sdk = getSdk();
+    if (!sdk || !sdk.files || typeof sdk.files.readText !== 'function') return null;
+    var txt = null;
+    try { txt = await sdk.files.readText(DAILY_SALES_FILE); } catch (e) { return null; }
+    if (txt == null || txt === '') return null;
+    var payload = txt;
+    if (typeof txt === 'string') {
+      try { payload = JSON.parse(txt); } catch (e2) { return null; }
+    }
+    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.turnItems) || !payload.turnItems.length) return null;
+    return payload;
+  }
+  async function markDailySalesBaseline() {
+    try {
+      var payload = await readDailySalesFile();
+      state.meta = state.meta || {};
+      if (!payload) { delete state.meta.dailySales; return; }
+      var pm = dailyPayloadMeta(payload);
+      if (!pm.updatedAt) { delete state.meta.dailySales; return; }
+      pm.baseline = true;
+      state.meta.dailySales = pm;
+    } catch (e) { /* ignore */ }
+  }
+  async function checkDailySalesUpdate(manual) {
+    if (dailyCheckBusy) return false;
+    dailyCheckBusy = true;
+    try {
+      var payload = null;
+      try { payload = await readDailySalesFile(); } catch (e) { payload = null; }
+      if (!payload) {
+        if (manual) toast('暂无每日更新数据（未找到 ' + DAILY_SALES_FILE + '）');
+        return false;
+      }
+      var pMeta = dailyPayloadMeta(payload);
+      if (!pMeta.updatedAt) return false;
+      var cur = dailySalesMeta();
+      if (cur && cur.updatedAt && pMeta.updatedAt <= cur.updatedAt) {
+        if (manual) toast('日销售数据已是最新（统计区间 ' + (pMeta.salesRange || '—') + '）');
+        return false;
+      }
+      return await applyDailyPayload(payload, pMeta);
+    } finally {
+      dailyCheckBusy = false;
+    }
+  }
+  // 把一份每日更新 payload 应用到本地状态（品种周转 + 有入库单时的供应商），并刷新界面
+  async function applyDailyPayload(payload, pMeta) {
+    var list = sanitizeTurnList(payload.turnItems);
+    if (!list.length || !state) return false;
+    state.turnItems = list;
+    var supUpdated = false;
+    if (Array.isArray(payload.suppliers) && payload.suppliers.length) {
+      var newSups = sanitizeSupplierList(JSON.parse(JSON.stringify(payload.suppliers)));
+      if (newSups.length) {
+        state.suppliers = newSups;
+        supUpdated = true;
+        ui.suppliers = defaultSupplierUi();
+      }
+    }
+    state.meta = state.meta || {};
+    pMeta.appliedAt = new Date().toISOString();
+    state.meta.dailySales = pMeta;
+    ui.turnover = defaultTurnUi();
+    await flushSave();
+    toast((supUpdated
+      ? '已按每日导出更新库存、销售与供应商数据（统计区间 '
+      : '已按每日导出更新库存与销售数据（统计区间 ') + (pMeta.salesRange || '近 30 天') + '，7 天窗口 ' + (pMeta.sales7Range || '—') + '）：' + list.length + ' 个商品' + (supUpdated ? '、' + state.suppliers.length + ' 家供应商（入库单更新规模金额）' : ''));
+    if (ui.booted) { renderCurrentView(); updateSampleBanner(); }
+    try { await refreshDailyHistory(false); } catch (e3) { /* ignore */ }
+    try { await refreshDailySync(); } catch (e4) { /* ignore */ }
+    return true;
+  }
+
+  // ---------------- 每日导出汇总记录（「每日导出数据」视图） ----------------
+  var DAILY_HISTORY_FILE = 'daily-sales/history.json';
+  var dailyHistory = null;
+  var dailyHistoryLoaded = false;
+  var dailyHistoryBusy = false;
+  async function refreshDailyHistory(manual) {
+    if (dailyHistoryBusy) return false;
+    dailyHistoryBusy = true;
+    try {
+      var sdk = getSdk();
+      if (!sdk || !sdk.files || typeof sdk.files.readText !== 'function') {
+        dailyHistoryLoaded = true;
+        if (manual) toast('当前运行环境不支持读取每日导出记录（缺少 files 接口）', 'error');
+        if (ui.view === 'daily') renderDailyExports();
+        return false;
+      }
+      var txt = null;
+      try { txt = await sdk.files.readText(DAILY_HISTORY_FILE); } catch (e) { txt = null; }
+      var payload = null;
+      if (txt) {
+        if (typeof txt === 'string') {
+          try { payload = JSON.parse(txt); } catch (e2) { payload = null; }
+        } else { payload = txt; }
+      }
+      var recs = (payload && Array.isArray(payload.records)) ? payload.records.filter(function (r) { return r && r.date; }) : [];
+      var next = { schema: (payload && payload.schema) || 1, updatedAt: (payload && payload.updatedAt) || '', records: recs };
+      var changed = JSON.stringify(next) !== JSON.stringify(dailyHistory || null);
+      dailyHistory = next;
+      dailyHistoryLoaded = true;
+      if (manual) toast(recs.length ? ('已刷新每日导出记录：共 ' + recs.length + ' 天（最近 ' + recs[recs.length - 1].date + '）') : '还没有每日导出记录');
+      if (ui.view === 'daily' && (changed || manual)) renderDailyExports();
+      return true;
+    } finally {
+      dailyHistoryBusy = false;
+    }
+  }
+  // ---------------- 只读观看页同步状态（daily-sales/sync.json，由 tools/publish_share_viewer.py 写入） ----------------
+  var DAILY_SYNC_FILE = 'daily-sales/sync.json';
+  var dailySync = null;
+  var dailySyncLoaded = false;
+  var dailySyncBusy = false;
+  function normalizeDailySync(payload) {
+    if (!payload || typeof payload !== 'object') return null;
+    return {
+      viewerUrl: String(payload.viewerUrl || SHARE_VIEW_URL),
+      ok: !!payload.ok,
+      error: String(payload.error || ''),
+      warning: String(payload.warning || ''),
+      uploaded: !!payload.uploaded,
+      verified: !!payload.verified,
+      sha256: String(payload.sha256 || ''),
+      commit: String(payload.commit || ''),
+      syncedAt: String(payload.syncedAt || ''),
+      syncedAtLocal: String(payload.syncedAtLocal || ''),
+      dataUpdatedAtSynced: String(payload.dataUpdatedAtSynced || ''),
+      lastAttemptAt: String(payload.lastAttemptAt || ''),
+      lastAttemptAtLocal: String(payload.lastAttemptAtLocal || ''),
+      genText: String(payload.genText || '')
+    };
+  }
+  async function refreshDailySync() {
+    if (dailySyncBusy) return dailySync;
+    dailySyncBusy = true;
+    try {
+      var sdk = getSdk();
+      if (!sdk || !sdk.files || typeof sdk.files.readText !== 'function') { dailySyncLoaded = true; return dailySync; }
+      var txt = null;
+      try { txt = await sdk.files.readText(DAILY_SYNC_FILE); } catch (e) { txt = null; }
+      var payload = null;
+      if (txt) {
+        if (typeof txt === 'string') {
+          try { payload = JSON.parse(txt); } catch (e2) { payload = null; }
+        } else { payload = txt; }
+      }
+      dailySync = normalizeDailySync(payload);
+      dailySyncLoaded = true;
+      return dailySync;
+    } finally {
+      dailySyncBusy = false;
+    }
+  }
+  // 观看页是否与最新数据一致：synced / stale（落后）/ failed（最近一次失败）/ none（无记录）
+  function viewerSyncState(pMeta) {
+    var s = dailySync;
+    var curUpdated = (pMeta && pMeta.updatedAt) || (dailySalesMeta() && dailySalesMeta().updatedAt) || '';
+    if (!s || (!s.syncedAt && !s.lastAttemptAt)) {
+      return { state: 'none', synced: false, text: '尚无观看页同步记录（更新脚本在数据更新完成后会自动同步）' };
+    }
+    var hasLatest = !curUpdated || !s.dataUpdatedAtSynced || s.dataUpdatedAtSynced >= curUpdated;
+    if (s.ok && hasLatest) {
+      return { state: 'synced', synced: true, text: '已同步（' + fmtLocalDateTime(s.syncedAt) + (s.verified ? '，线上校验通过' : '') + (s.commit ? '，提交 ' + String(s.commit).slice(0, 7) : '') + '）' };
+    }
+    if (!s.ok) {
+      return { state: 'failed', synced: false, text: '最近一次同步失败（' + fmtLocalDateTime(s.lastAttemptAt) + '）：' + (s.error || '未知错误') + (s.syncedAt ? '；上次成功于 ' + fmtLocalDateTime(s.syncedAt) : '') };
+    }
+    return { state: 'stale', synced: false, text: '观看页尚未同步到最新数据（最近同步于 ' + fmtLocalDateTime(s.syncedAt) + '，对应数据更新于 ' + (s.dataUpdatedAtSynced ? fmtLocalDateTime(s.dataUpdatedAtSynced) : '—') + '；最新数据更新于 ' + (curUpdated ? fmtLocalDateTime(curUpdated) : '—') + '）' };
+  }
+
+  // ---------------- 手动更新（顶栏按钮）：立即读取最新导出数据并展示观看页同步状态 ----------------
+  var manualUpdateBusy = false;
+  function setManualBtnBusy(busy) {
+    var btn = document.getElementById('manualUpdateBtn');
+    if (!btn) return;
+    btn.disabled = !!busy;
+    btn.classList.toggle('busy', !!busy);
+    btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+    var tx = document.getElementById('manualUpdateBtnText');
+    if (tx) tx.textContent = busy ? '更新中…' : '手动更新';
+  }
+  function manualSourceTimes(pMeta) {
+    var rows = [
+      ['日销售数据', pMeta.salesUpdatedAtLocal],
+      ['摇钱树库存', pMeta.yqUpdatedAtLocal],
+      ['中宝库存', pMeta.zbUpdatedAtLocal],
+      ['中宝入库单', pMeta.inboundUpdatedAtLocal || pMeta.suppliersUpdatedAtLocal]
+    ];
+    return rows.map(function (r) {
+      return { label: r[0], time: r[1] ? fmtLocalDateTime(r[1]) : '—' };
+    });
+  }
+  function manualDialogHtml(res) {
+    var pMeta = res.pMeta;
+    var cur = dailySalesMeta();
+    var useMeta = pMeta || cur;
+    var html = '';
+    if (!res.hasPayload) {
+      html += '<div class="manual-status manual-status-warn">未找到每日更新文件 <code>' + escapeHtml(DAILY_SALES_FILE) + '</code>：请先运行更新脚本，或等每天 08:00 的定时任务完成导出重算。</div>';
+    } else if (res.applied) {
+      html += '<div class="manual-status manual-status-ok"><strong>已更新到最新数据</strong>：数据更新于 ' + escapeHtml(fmtLocalDateTime(pMeta.updatedAt)) + '（统计区间 ' + escapeHtml(pMeta.salesRange || '—') + '）。</div>';
+    } else {
+      html += '<div class="manual-status manual-status-ok"><strong>当前已是最新数据</strong>：数据更新于 ' + escapeHtml(fmtLocalDateTime(pMeta.updatedAt)) + '（统计区间 ' + escapeHtml(pMeta.salesRange || '—') + '）。</div>';
+    }
+    if (useMeta) {
+      html += '<dl class="manual-grid">' +
+        '<dt>数据更新时间</dt><dd>' + escapeHtml(fmtLocalDateTime(useMeta.updatedAt)) + '</dd>' +
+        '<dt>统计区间</dt><dd>' + escapeHtml(useMeta.salesRange || '—') + '（7 天窗口 ' + escapeHtml(useMeta.sales7Range || '—') + '）</dd>' +
+        '<dt>数据内容</dt><dd>' + fmtNum(useMeta.count || state.turnItems.length, 0, 0) + ' 个商品' + (state.suppliers ? '、' + fmtNum(state.suppliers.length, 0, 0) + ' 家供应商' : '') + '</dd>' +
+        '<dt>来源更新时间</dt><dd>' + manualSourceTimes(useMeta).map(function (x) { return escapeHtml(x.label + ' ' + x.time); }).join('<br>') + '</dd>' +
+        '</dl>';
+    }
+    var vs = viewerSyncState(pMeta || cur);
+    html += '<div class="manual-sync manual-sync-' + vs.state + '"><strong>观看页同步：</strong>' + escapeHtml(vs.text) + (vs.state === 'synced' || vs.state === 'stale' ? '<br><span class="manual-sync-url">' + escapeHtml(SHARE_VIEW_URL) + '</span>' : '') + '</div>';
+    html += '<p class="manual-hint">每天 08:00 的定时任务完成导出重算后，会自动把最新数据重新生成只读观看页并推送到 GitHub Pages；本机每次数据更新（定时任务或手动运行更新脚本）都会自动同步，其他人刷新观看页链接即可看到最新数据。</p>';
+    return html;
+  }
+  function openManualDialog(res) {
+    var dlg = document.getElementById('manualUpdateDialog');
+    var body = document.getElementById('manualUpdateBody');
+    var link = document.getElementById('manualOpenLink');
+    if (link) link.setAttribute('href', SHARE_VIEW_URL);
+    if (body) body.innerHTML = manualDialogHtml(res);
+    if (dlg) {
+      if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
+      else if (!dlg.open) dlg.setAttribute('open', '');
+    }
+    var cb = document.getElementById('manualCloseBtn');
+    if (cb && cb.focus) { try { cb.focus(); } catch (e) { /* ignore */ } }
+  }
+  function closeManualDialog() {
+    var dlg = document.getElementById('manualUpdateDialog');
+    if (!dlg || !dlg.open) return;
+    if (typeof dlg.close === 'function') dlg.close();
+    else dlg.removeAttribute('open');
+  }
+  async function manualUpdateNow() {
+    if (manualUpdateBusy) return;
+    manualUpdateBusy = true;
+    setManualBtnBusy(true);
+    try {
+      var payload = null;
+      try { payload = await readDailySalesFile(); } catch (e) { payload = null; }
+      var pMeta = payload ? dailyPayloadMeta(payload) : null;
+      var cur = dailySalesMeta();
+      var applied = false;
+      if (payload && pMeta && pMeta.updatedAt) {
+        dailyCheckBusy = true;
+        try {
+          if (!cur || !cur.updatedAt || pMeta.updatedAt > cur.updatedAt) {
+            applied = await applyDailyPayload(payload, pMeta);
+          }
+        } finally { dailyCheckBusy = false; }
+      }
+      await refreshDailyHistory(false);
+      await refreshDailySync();
+      var curMeta = dailySalesMeta();
+      var res = { hasPayload: !!(payload && pMeta && pMeta.updatedAt), applied: applied, pMeta: (payload && pMeta && pMeta.updatedAt) ? pMeta : curMeta };
+      openManualDialog(res);
+      if (!res.hasPayload) toast('未找到每日更新文件（daily-sales/latest.json）', 'error');
+      else if (applied) toast('已手动更新到最新数据（' + fmtLocalDateTime(pMeta.updatedAt) + '）');
+      else toast('当前已是最新数据（数据更新于 ' + fmtLocalDateTime(pMeta.updatedAt) + '）');
+      if (ui.view === 'daily') renderDailyExports();
+    } finally {
+      manualUpdateBusy = false;
+      setManualBtnBusy(false);
+    }
+  }
+  function dailySyncBannerHtml() {
+    var vs = viewerSyncState(dailySalesMeta());
+    var cls = vs.state === 'synced' ? 'ok' : (vs.state === 'failed' ? 'bad' : 'warn');
+    var line = vs.state === 'none' ? '尚无观看页同步记录：数据更新脚本（tools/daily_*_update.py 或 tools/publish_share_viewer.py）完成后会自动重新生成观看页并推送到 GitHub Pages。' : vs.text;
+    return '<div class="sync-banner sync-banner-' + cls + '" role="status"><span class="sync-dot" aria-hidden="true"></span><div><strong>只读观看页：</strong>' + escapeHtml(line) +
+      '　<a href="' + escapeHtml(SHARE_VIEW_URL) + '" target="_blank" rel="noopener noreferrer">打开观看页 ↗</a></div></div>';
+  }
+
+  function dailyRecordsDesc() {
+    var recs = (dailyHistory && Array.isArray(dailyHistory.records)) ? dailyHistory.records.filter(function (r) { return r && r.date; }) : [];
+    return recs.slice().sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
+  }
+  function exportDailyCsv() {
+    var recs = dailyRecordsDesc().reverse();
+    if (!recs.length) { toast('还没有每日导出记录可导出'); return; }
+    var header = ['导出日期', '更新时间', '统计区间', '7天窗口', '7天销量', '30天销量', '总库存', '中宝业务库存', '摇钱树可售库存', '门店剩余可用', '平均库存金额(元)', '周期销售金额(元)', '周转天数(天)', '补货建议(按7天)', '补货建议(按30天)', '需补货商品数(7天)', '需补货商品数(30天)', '商品数', '目标库存天数', '导出文件'];
+    var rows = recs.map(function (r) {
+      return [
+        r.date, r.updatedAtLocal || r.updatedAt || '', r.salesRange || '', r.sales7Range || '',
+        r.salesTotal7, r.salesTotal30, r.totalStock, r.stockZb, r.stockYq, r.stockStore,
+        r.avgAmt, r.salesAmt, r.turnDaysAmt, r.suggest7, r.suggest30,
+        r.suggest7Count, r.suggest30Count, r.count, r.targetDays == null ? '' : r.targetDays, r.salesFile || ''
+      ];
+    });
+    downloadCsv('每日导出数据_' + todayStamp() + '.csv', header, rows);
+    toast('已导出每日导出数据 CSV（' + recs.length + ' 天）');
+  }
+  function dailyMethodNoteHtml(ds) {
+    var applied = !!(ds && ds.updatedAt && !ds.baseline);
+    return '<details class="method-note"><summary>每日导出取数口径与记录说明</summary><ul class="method-list">' +
+      '<li><strong>取数入口：</strong>① 日销售数据：商家服务中心 → 采购管理 → 「日销售备货需求表」（<code>b.ruizehealth.com/purchase/perDaySellStockupRequirement</code>）；统计区间 = 当前日期的近 30 天；每天 08:00 由 NewMax 定时任务在内置浏览器（Profile「商家服务中心」）打开页面并点击「导出（带明细）」，导出文件由 <code>tools/daily_sales_update.py</code> 校验并重算。② 摇钱树库存：乐药供应商服务（<code>isupplier.leyopharm.com/create-supply/create#/</code>）→ 商品管理 → 「品种管理」（运营中品种）→ 点击「导出」；每天 08:00 由 NewMax 定时任务在内置浏览器（Profile「乐药供应商服务」）导出，由 <code>tools/daily_yq_update.py</code> 校验并重算。③ 中宝库存 / 入库单：桌面「睿择 ERP 外网客户端」（中宝客户端，Xdwlnet）→ 仓库管理 → 库存管理 → 「商品库存查询」（勾选「显示零库存商品」并刷新）、进货管理 → 进货业务单查询 → 「入库单查询」→ 表格右键「文件导出」；每天 08:00 由 NewMax 定时任务运行 <code>tools/zb_desktop_export.py</code> 在客户端中自动完成这两步导出并另存，再由 <code>tools/daily_zb_update.py --stock … --inbound …</code> 校验并重算（导出期间短暂占用鼠标键盘，需客户端已登录且电脑未锁屏）；也可手动导出后运行脚本。</li>' +
+      '<li><strong>重算与写入：</strong>以《看板数据.xlsx》的供应商情况 / 对码关系为底本，用导出的日销售表替换「日销售数据」、用摇钱树导出表替换「摇钱树库存」（导出表没有「门店名称」列时按底本「合作仓 → 门店名称」归属门店）、用中宝库存导出替换「中宝库存」表（中宝业务库存）、用中宝入库单导出替换「采购 入库日期」表（供应商规模金额 / 品种数量 / 报货在途天数）；四个来源各自缓存最近一次导出（<code>latest-sales.xlsx</code> / <code>latest-yq.xlsx</code> / <code>latest-zb.xlsx</code> / <code>latest-inbound.xlsx</code>），任一来源更新时合并重算全部品种周转（共用文件锁串行执行）；写入 <code>daily-sales/latest.json</code>（应用启动 / 获得焦点 / 每 5 分钟自动读取并更新「品种周转」；有入库单时同时更新「供应商」）、<code>daily-sales/history.json</code>（本页的每日汇总）并留档导出源文件。</li>' +
+      '<li><strong>每日记录（按导出日期每天一条）：</strong>统计区间、7 天窗口、7 天 / 30 天销量合计、总库存（含中宝 / 摇钱树 / 门店）、平均库存金额、周转天数、补货建议（按 7 天 / 按 30 天，目标 30 天）与需补货商品数、商品数、导出文件名；同一天重复导出覆盖当天记录。</li>' +
+      '<li><strong>与品种周转的关系：</strong>本页是每天导出时的汇总快照，不修改供应商、采购、公司指标；「品种周转」中手工修改的记录会被新的每日导出覆盖（如在「设置」重新载入看板原始数据或导入表格，则以当时数据为基线，不重复应用旧导出）。</li>' +
+      '<li><strong>观看页同步：</strong>每次更新（三个每日脚本写出内置种子后）自动调用 <code>tools/publish_share_viewer.py</code> 重新生成只读观看页 <code>share/index.html</code> 并推送到 GitHub Pages（<code>https://cgcabc.github.io/pharma-metrics-view/</code>），同步结果记录在 <code>daily-sales/sync.json</code>：其他人刷新链接即可看到最新数据。也可单独运行 <code>python -I -X utf8 tools/publish_share_viewer.py</code> 手动同步；应用顶栏「手动更新」可立即读取最新数据并查看同步状态。</li>' +
+      (applied
+        ? '<li><strong>当前生效：</strong>最近一次每日更新 <strong>' + escapeHtml(fmtLocalDateTime(ds.updatedAt)) + '</strong>（统计区间 ' + escapeHtml(ds.salesRange || '—') + '）已应用到「品种周转」。</li>'
+        : '<li><strong>当前生效：</strong>尚未应用每日更新（应用启动 / 获得焦点 / 每 5 分钟读取 <code>daily-sales/latest.json</code>）；可在「品种周转」口径说明中查看状态。</li>') +
+    '</ul></details>';
+  }
+  function renderDailyExports() {
+    var root = $('#view-daily');
+    if (!root) return;
+    var recs = dailyRecordsDesc();
+    var latest = recs[0] || null;
+    var ds = dailySalesMeta();
+    var html = '<div class="view-head">' +
+      '<div><h2 class="view-title">每日导出数据</h2><p class="view-sub">每天 <strong>08:00</strong> 按三个数据来源导出重算：① 商家服务中心 → 采购管理 → 「日销售备货需求表」，按<strong>当前日期的近 30 天</strong>导出（带明细），由 <code>tools/daily_sales_update.py</code> 重算（定时任务）；② 乐药供应商服务 → 商品管理 → 「品种管理」（运营中品种）→「导出」摇钱树库存，由 <code>tools/daily_yq_update.py</code> 重算（定时任务）；③ 定时任务在桌面「睿择 ERP 外网客户端」（中宝客户端）中运行 <code>tools/zb_desktop_export.py</code> 自动导出「商品库存查询」与「入库单查询」并另存，再由 <code>tools/daily_zb_update.py</code> 重算（更新中宝库存与供应商入库金额）。三个脚本与《看板数据.xlsx》其余工作表合并重算、互不覆盖，按天汇总保存（<code>daily-sales/history.json</code>）。每天一条记录：统计区间、7 天窗口、7 天 / 30 天销量合计、总库存（含中宝 / 摇钱树库存）、平均库存金额、周转天数、补货建议与商品数；同一天重复导出会更新当天记录。</p></div>' +
+      '<div class="head-actions">' +
+        '<button type="button" class="btn" data-action="daily-refresh">刷新</button>' +
+        '<button type="button" class="btn" data-action="export-daily-csv"' + (recs.length ? '' : ' disabled') + '>导出 CSV</button>' +
+      '</div>' +
+    '</div>';
+    html += dailySyncBannerHtml();
+
+    if (!dailyHistoryLoaded) {
+      html += '<div class="empty-state"><span class="empty-icon">' + ICON_EMPTY + '</span><h2 class="empty-title">正在读取每日导出记录…</h2></div>';
+      root.innerHTML = html;
+      if (!dailyHistoryBusy) refreshDailyHistory(false);
+      return;
+    }
+    if (!recs.length) {
+      html += '<div class="empty-state">' +
+        '<span class="empty-icon">' + ICON_EMPTY + '</span>' +
+        '<h2 class="empty-title">还没有每日导出记录</h2>' +
+        '<p class="empty-text">每天 08:00 的定时任务自动从「日销售备货需求表」按当前日期近 30 天导出、从乐药供应商服务「品种管理」（运营中品种）导出摇钱树库存；中宝库存与入库单由每天 08:00 的定时任务调用 <code>tools/zb_desktop_export.py</code> 在桌面「睿择 ERP 外网客户端」（中宝客户端）中自动导出后重算（也可手动导出后运行脚本）。重算后这里会按天汇总显示：统计区间、7 天 / 30 天销量、总库存（含中宝 / 摇钱树库存）、平均库存金额、周转天数、补货建议与商品数。也可以手动运行 <code>python -I -X utf8 tools/daily_sales_update.py "&lt;导出 xlsx&gt;"</code>、<code>python -I -X utf8 tools/daily_yq_update.py "&lt;摇钱树导出 xlsx&gt;"</code> 或 <code>python -I -X utf8 tools/daily_zb_update.py --stock "&lt;商品库存查询导出 xlsx&gt;" --inbound "&lt;入库单导出 xlsx&gt;"</code> 生成当天记录，然后点「刷新」。</p>' +
+        '<div class="empty-actions"><button type="button" class="btn btn-primary" data-action="daily-refresh">刷新</button></div>' +
+      '</div>';
+      html += dailyMethodNoteHtml(ds);
+      root.innerHTML = html;
+      return;
+    }
+
+    var firstDate = recs[recs.length - 1].date;
+    html += '<div class="kpi-grid">' +
+      kpiCardHtml({ main: true, label: '最近一次导出', unit: '', value: String(latest.date), foot: '导出 ' + escapeHtml(fmtLocalDateTime(latest.updatedAt)) + '<br>统计区间 ' + escapeHtml(latest.salesRange || '—') }) +
+      kpiCardHtml({ label: '累计导出天数', unit: '天', value: fmtNum(recs.length, 0, 0), foot: escapeHtml(firstDate + ' ~ ' + latest.date) }) +
+      kpiCardHtml({ label: '7 天销量（最新）', unit: '件', value: fmtNum(latest.salesTotal7, 0, 0), foot: '7 天窗口 ' + escapeHtml(latest.sales7Range || '—') }) +
+      kpiCardHtml({ label: '30 天销量（最新）', unit: '件', value: fmtNum(latest.salesTotal30, 0, 0), foot: '统计区间 ' + escapeHtml(latest.salesRange || '—') }) +
+      kpiCardHtml({ label: '补货建议（最新）', unit: '件', value: fmtNum(latest.suggest7, 0, 0), foot: '按 7 天 ' + fmtNum(latest.suggest7, 0, 0) + ' · 按 30 天 ' + fmtNum(latest.suggest30, 0, 0) + ' · 目标 ' + (latest.targetDays || 30) + ' 天' }) +
+    '</div>';
+
+    html += dailyMethodNoteHtml(ds);
+
+    var rows = recs.map(function (r) {
+      return '<tr>' +
+        '<td class="daily-date-cell">' + escapeHtml(String(r.date)) + '</td>' +
+        '<td>' + escapeHtml(fmtLocalDateTime(r.updatedAt)) + '</td>' +
+        '<td>' + escapeHtml(r.salesRange || '—') + '</td>' +
+        '<td>' + escapeHtml(r.sales7Range || '—') + '</td>' +
+        '<td class="num">' + fmtNum(r.salesTotal7, 0, 0) + '</td>' +
+        '<td class="num">' + fmtNum(r.salesTotal30, 0, 0) + '</td>' +
+        '<td class="num">' + fmtNum(r.totalStock, 0, 0) + '</td>' +
+        '<td class="num">' + (r.avgAmt == null ? '—' : fmtWan(r.avgAmt)) + '</td>' +
+        '<td class="num turn-days">' + fmtDays(r.turnDaysAmt) + '</td>' +
+        '<td class="num' + (Number(r.suggest7) > 0 ? ' sug-pos' : '') + '">' + fmtNum(r.suggest7, 0, 0) + '</td>' +
+        '<td class="num' + (Number(r.suggest30) > 0 ? ' sug-pos' : '') + '">' + fmtNum(r.suggest30, 0, 0) + '</td>' +
+        '<td class="num">' + fmtNum(r.count, 0, 0) + '</td>' +
+        '<td class="daily-file-cell" title="' + escapeHtml('日销售：' + String(r.salesFile || '—') + (r.yqFile ? ' · 摇钱树：' + String(r.yqFile) : '') + (r.zbFile ? ' · 中宝库存：' + String(r.zbFile) : '') + (r.inboundFile ? ' · 入库单：' + String(r.inboundFile) : '')) + '">' + escapeHtml(r.salesFile || '—') + (r.yqFile ? '<span class="daily-file-sub">摇钱树：' + escapeHtml(String(r.yqFile)) + '</span>' : '') + (r.zbFile ? '<span class="daily-file-sub">中宝库存：' + escapeHtml(String(r.zbFile)) + '</span>' : '') + (r.inboundFile ? '<span class="daily-file-sub">入库单：' + escapeHtml(String(r.inboundFile)) + '</span>' : '') + '</td>' +
+      '</tr>';
+    }).join('');
+
+    html += '<div class="table-scroll" role="region" aria-label="每日导出数据汇总表" tabindex="0">' +
+      '<table class="data-table turn-table daily-table" aria-label="每日导出数据汇总表">' +
+        '<thead><tr>' +
+          '<th scope="col">导出日期</th>' +
+          '<th scope="col">更新时间</th>' +
+          '<th scope="col">统计区间</th>' +
+          '<th scope="col">7 天窗口</th>' +
+          '<th scope="col" class="num">7 天销量</th>' +
+          '<th scope="col" class="num">30 天销量</th>' +
+          '<th scope="col" class="num">总库存</th>' +
+          '<th scope="col" class="num">平均库存金额（万元）</th>' +
+          '<th scope="col" class="num">周转天数（天）</th>' +
+          '<th scope="col" class="num">补货建议 · 按 7 天</th>' +
+          '<th scope="col" class="num">补货建议 · 按 30 天</th>' +
+          '<th scope="col" class="num">商品数</th>' +
+          '<th scope="col">导出文件</th>' +
+        '</tr></thead>' +
+        '<tbody>' + rows + '</tbody>' +
+      '</table></div>' +
+      '<div class="table-footnote"><span>每天一条 = 当天导出（每天 08:00 定时任务或手动运行 <code>tools/daily_sales_update.py</code> / <code>tools/daily_yq_update.py</code> / <code>tools/daily_zb_update.py</code>）后按《看板数据.xlsx》其余工作表重算的品种周转汇总：日销售取商家服务中心「日销售备货需求表」，摇钱树库存取乐药供应商服务 → 商品管理 → 「品种管理」（运营中品种）→「导出」，中宝库存取桌面「睿择 ERP 外网客户端」→「商品库存查询」右键「文件导出」，入库单取「入库单查询」右键「文件导出」；7 天 / 30 天销量为 10 家药房「发货渠道 = 汇总」合计；总库存 = 中宝业务库存 + 摇钱树可售库存 + 门店剩余可用库存；平均库存金额 = 10 家药房期初 / 期末库存金额（表格金额列或按进价折算）；周转天数按销售金额日均加权（Σ 平均库存金额 ÷ Σ（周期销售金额 ÷ 销售周期天数））；补货建议按目标 ' + (latest.targetDays || 30) + ' 天（7 天日均 = 7 天销量 ÷ 有效天数，30 天日均 = 30 天销量 ÷ 30）；每日窗口相互重叠，跨天不做相加；同一天重复导出覆盖当天记录。</span></div>';
+
+    root.innerHTML = html;
+  }
+
   // ---------------- 导入看板表格（.xlsx，本机解析；与内置种子同口径） ----------------
   var kanbanImportBusy = false;
-  function contractTermsFromSeed() {
+  function supplierLedgerMetaFromSeed() {
     var seed = kanbanSeed();
-    var terms = {};
-    if (seed && seed.meta && Array.isArray(seed.suppliers)) {
-      seed.suppliers.forEach(function (s) {
-        if (!s || !s.name) return;
-        if (!s.contractFile && !s.contractTerms && s.paymentBasis !== 'contract') return;
-        terms[s.name] = {
-          settlement: s.settlement || '',
-          paymentDays: (s.paymentBasis === 'contract' && typeof s.paymentDays === 'number') ? s.paymentDays : null,
-          contract: s.contractTerms || '',
-          files: s.contractFile ? String(s.contractFile).split('；').filter(function (x) { return !!x; }) : []
-        };
-      });
-    }
-    return { terms: terms, meta: (seed && seed.meta && seed.meta.contracts) || {} };
+    var lg = (seed && seed.meta && seed.meta.supplierLedger) || null;
+    return lg ? { source: lg.source || '', inherited: true } : null;
   }
   function openKanbanXlsxPicker() {
     if (kanbanImportBusy) { toast('正在解析表格，请稍候…'); return; }
@@ -1099,21 +1569,17 @@
     var sm = res.meta.summary || {};
     var lines = [];
     if (res.meta.suppliersCarried) {
-      lines.push('已解析「' + (res.meta.source || '表格') + '」：表格未含「采购 入库日期」「供应商情况」工作表（如《妙答原始数据.xlsx》），沿用当前 ' + res.suppliers.length + ' 家供应商档案（负责人按对码表更新）；' + res.turnItems.length + ' 个商品周转记录。');
+      lines.push('已解析「' + (res.meta.source || '表格') + '」：表格未含「采购 入库日期」「供应商情况」工作表（如《妙答原始数据.xlsx》），沿用当前 ' + res.suppliers.length + ' 家供应商档案（供应商台账 10 列不变）；' + res.turnItems.length + ' 个商品周转记录。');
     } else {
-      lines.push('已解析「' + (res.meta.source || '表格') + '」：' + res.suppliers.length + ' 家供应商（其中 ' + fmtNum(sm.sup_withContract || 0, 0, 0) + ' 家由上游合同明确账期）、' + res.turnItems.length + ' 个商品周转记录。');
+      lines.push('已解析「' + (res.meta.source || '表格') + '」：' + res.suppliers.length + ' 家供应商（定位、品种数量、规模金额按表格重算；付款方式、账期额度、付款周期及 27 年三列沿用台账已有值）、' + res.turnItems.length + ' 个商品周转记录。');
     }
     lines.push('库存：中宝 ' + fmtNum(sm.turn_zbStock || 0, 0, 0) + ' + 摇钱树 ' + fmtNum(sm.turn_yqStock || 0, 0, 0) + ' + 门店剩余可用 ' + fmtNum(sm.turn_storeStock || 0, 0, 0) + ' = 总库存 ' + fmtNum(sm.turn_totalStock || 0, 0, 0) + '；分门店明细 ' + fmtNum(sm.turn_storeSkuRows || 0, 0, 0) + ' 条（门店库存 ' + fmtNum(sm.turn_storeDetailStock || 0, 0, 0) + '，其中摇钱树 ' + fmtNum(sm.turn_yqInStore || 0, 0, 0) + '）。');
     var prTxt = String(res.meta.purchaseRange || '').trim();
     lines.push('销量：7 天 ' + fmtNum(sm.turn_sales7 || 0, 0, 0) + '（' + (res.meta.sales7Range || '—') + '），30 天 ' + fmtNum(sm.turn_sales30 || 0, 0, 0) + (prTxt && prTxt !== '~' ? '；采购期间 ' + prTxt : '；未含采购入库表') + '；识别到 ' + fmtNum(sm.matchedStores || 0, 0, 0) + ' 家指定药房。');
     var skipRows = (typeof res.meta.ownerSkippedRows === 'number') ? res.meta.ownerSkippedRows : (sm.ownerSkippedRows || 0);
-    lines.push('负责人：供应商 ' + fmtNum(sm.sup_withOwner || 0, 0, 0) + ' / ' + res.suppliers.length + ' 家有负责人，商品 ' + fmtNum(sm.turn_withOwner || 0, 0, 0) + ' / ' + res.turnItems.length + ' 个有负责人（来自对码表「采购负责人」' + (skipRows > 0 ? '；对码表中睿择编码（B 列）为空的行不计负责人，共 ' + fmtNum(skipRows, 0, 0) + ' 行' : '') + '）。');
-    if (res.meta.paymentSheet || sm.sup_withDocType) {
-      lines.push('单据类型 / 供应商付款时长：取自「付款时长」表（' + fmtNum(sm.pay_duration_rows || 0, 0, 0) + ' 条单据，已支付 ' + fmtNum(sm.pay_duration_paidRows || 0, 0, 0) + ' 条），' + fmtNum(sm.sup_withDocType || 0, 0, 0) + ' / ' + res.suppliers.length + ' 家有单据类型，' + fmtNum(sm.sup_withPayDuration || 0, 0, 0) + ' 家有付款时长（已支付单据的 支付日期 − 首次提单日期 平均天数）。');
-    } else {
-      var payKept = res.suppliers.filter(function (s) { return s.docType || s.payDurationDays != null; }).length;
-      lines.push('单据类型 / 供应商付款时长：表格未含「付款时长」工作表，沿用当前 ' + payKept + ' 家供应商已有的值。');
-    }
+    lines.push('负责人：商品 ' + fmtNum(sm.turn_withOwner || 0, 0, 0) + ' / ' + res.turnItems.length + ' 个有负责人（来自对码表「采购负责人」' + (skipRows > 0 ? '；对码表中睿择编码（B 列）为空的行不计负责人，共 ' + fmtNum(skipRows, 0, 0) + ' 行' : '') + '）。');
+    var ledgerKept = res.suppliers.filter(function (s) { return s.payMethod || s.nextPayMethod || s.creditLimit != null || s.nextCreditLimit != null; }).length;
+    lines.push('供应商台账字段：' + ledgerKept + ' / ' + res.suppliers.length + ' 家保留付款方式 / 账期额度 / 付款周期 / 27 年信息（按供应商名称沿用当前档案；导入的表格不含这些列）。');
     var amtSrc = res.meta.amountSource || sm.turn_amtSource || 'cost';
     if (amtSrc === 'table') {
       var ac = res.meta.amountCols || {};
@@ -1135,15 +1601,20 @@
     try {
       await new Promise(function (r) { setTimeout(r, 50); });
       var buf = await file.arrayBuffer();
-      var ct = contractTermsFromSeed();
-      var res = await window.KanbanImport.build(buf, { fileName: file.name, contracts: ct.terms, contractsMeta: ct.meta, existingSuppliers: state.suppliers });
+      var seedNow = kanbanSeed();
+      var res = await window.KanbanImport.build(buf, {
+        fileName: file.name,
+        existingSuppliers: state.suppliers,
+        seedSuppliers: (seedNow && Array.isArray(seedNow.suppliers)) ? seedNow.suppliers : [],
+        supplierLedgerMeta: supplierLedgerMetaFromSeed()
+      });
       var sm = res.meta.summary || {};
       var hasAny = state.suppliers.length > 0 || state.turnItems.length > 0;
       var msg = kanbanImportSummaryText(res);
       if (res.meta.suppliersCarried) {
-        msg += '\n当前已有的 ' + state.turnItems.length + ' 个品种周转记录（含手工修改与示例）将被覆盖；供应商档案沿用当前 ' + res.suppliers.length + ' 家（仅按对码表更新负责人）；公司指标数据不受影响。';
+        msg += '\n当前已有的 ' + state.turnItems.length + ' 个品种周转记录（含手工修改与示例）将被覆盖；供应商档案沿用当前 ' + res.suppliers.length + ' 家（供应商台账 10 列不变）；公司指标数据不受影响。';
       } else if (hasAny) {
-        msg += '\n当前已有的 ' + state.suppliers.length + ' 家供应商与 ' + state.turnItems.length + ' 个品种周转记录（含手工修改与示例）将被覆盖；公司指标数据不受影响。';
+        msg += '\n当前已有的 ' + state.suppliers.length + ' 家供应商（付款方式、账期额度、付款周期及 27 年三列按名称沿用）与 ' + state.turnItems.length + ' 个品种周转记录（含手工修改与示例）将被覆盖；公司指标数据不受影响。';
       }
       var ok = await confirmDialog({
         title: '导入看板表格',
@@ -1157,6 +1628,8 @@
       state.meta = state.meta || {};
       state.meta.turnVersion = res.meta.turnVersion;
       state.meta.importMeta = res.meta;
+      delete state.meta.dailySales;
+      await markDailySalesBaseline();
       ui.suppliers = defaultSupplierUi();
       ui.turnover = defaultTurnUi();
       await flushSave();
@@ -1171,95 +1644,44 @@
     }
   }
 
-  // 一次性迁移：旧版种子载入的看板供应商（没有付款依据字段）自动补齐上游合同付款条款；
-  // 仅当供应商全部来自看板种子（kb_s_ 开头）且尚未包含付款依据字段时执行，不影响手工新增的数据。
-  function migrateContractTerms() {
-    var seed = kanbanSeed();
-    if (!seed || !state.suppliers.length) return 0;
-    var allKb = state.suppliers.every(function (s) { return String(s.id).indexOf('kb_s_') === 0; });
-    if (!allKb) return 0;
-    if (!state.suppliers.some(function (s) { return !s.paymentBasis; })) return 0;
+  // 种子供应商查找：先按 id；若同一 id 对应的名称与当前供应商名称不同（中宝入库单更新后种子里的
+  // 供应商编号顺序随采购表顺序变化），改按名称匹配，避免把别的供应商的负责人 / 条款 / 付款时长错配过来。
+  function makeSeedSupplierLookup(seed) {
     var byId = {};
-    seed.suppliers.forEach(function (x) { byId[x.id] = x; });
-    var changed = 0;
-    state.suppliers = state.suppliers.map(function (s) {
-      var ss = byId[s.id];
-      if (!ss || s.paymentBasis) return s;
-      changed++;
-      return {
-        id: s.id, name: s.name,
-        arrivalDays: s.arrivalDays,
-        paymentDays: ss.paymentDays,
-        settlement: ss.settlement,
-        varietyCount: s.varietyCount,
-        amount: s.amount,
-        positions: s.positions,
-        note: ss.note || '',
-        contractTerms: ss.contractTerms || '',
-        contractFile: ss.contractFile || '',
-        paymentBasis: ss.paymentBasis || 'estimate'
-      };
+    var byName = {};
+    seed.suppliers.forEach(function (x) {
+      byId[x.id] = x;
+      if (x.name) byName[String(x.name).trim()] = x;
     });
-    return changed;
+    return function (s) {
+      var nm = String(s && s.name || '').trim();
+      var ss = byId[s && s.id];
+      if (ss && nm && String(ss.name || '').trim() && String(ss.name || '').trim() !== nm) ss = null;
+      if (!ss && nm && byName[nm]) ss = byName[nm];
+      return ss || null;
+    };
   }
 
-  // 一次性迁移：看板供应商（kb_s_ 开头）按种子校准采购负责人。
-  // 旧版会把对码表中睿择编码（B 列）为空的行也算负责人；种子 turnVersion 升级（旧数据版本不一致）时按新规则同步校准，含清空失效的负责人。
-  // 其余情况仅补齐空负责人，不覆盖已有值；手工新增的供应商（非 kb_s_ 开头）不参与迁移。
-  function migrateSupplierOwners() {
+  // 一次性迁移：供应商管理改为《供应商台账》的 10 列（种子 meta.supplierSchema = 2）。
+  // 旧版本地数据中的看板供应商（kb_s_ 开头）还没有台账字段（付款方式、账期额度、27年…）时，
+  // 按 id（同一 id 名称不同时按名称）从种子整体替换为台账 10 列档案；手工新增 / 示例供应商不参与。
+  function migrateSupplierLedger() {
     var seed = kanbanSeed();
-    if (!seed || !Array.isArray(seed.suppliers) || !state.suppliers.length) return 0;
-    var allKb = state.suppliers.every(function (s) { return String(s.id).indexOf('kb_s_') === 0; });
-    if (!allKb) return 0;
-    var ver = (seed.meta && typeof seed.meta.turnVersion === 'number') ? seed.meta.turnVersion : 0;
-    var stale = !!(ver && (!state.meta || state.meta.turnVersion !== ver));
-    var byId = {};
-    seed.suppliers.forEach(function (x) { byId[x.id] = x; });
+    if (!seed || !Array.isArray(seed.suppliers) || !seed.suppliers.length || !state.suppliers.length) return 0;
+    var ver = (seed.meta && typeof seed.meta.supplierSchema === 'number') ? seed.meta.supplierSchema : 0;
+    if (!ver || (state.meta && state.meta.supplierSchema === ver)) return 0;
+    var findSeedSup = makeSeedSupplierLookup(seed);
     var changed = 0;
-    state.suppliers = state.suppliers.map(function (s) {
-      var ss = byId[s.id];
-      if (!ss) return s;
-      var want = ss.owner || '';
-      var cur = s.owner || '';
-      if (stale) {
-        if (cur === want) return s;
-        changed++;
-        var c0 = {};
-        Object.keys(s).forEach(function (k) { c0[k] = s[k]; });
-        c0.owner = want;
-        return c0;
-      }
-      if (!want || cur) return s;
-      changed++;
-      var c = {};
-      Object.keys(s).forEach(function (k) { c[k] = s[k]; });
-      c.owner = want;
-      return c;
-    });
-    return changed;
-  }
-
-  // 一次性迁移：旧版本地数据中的看板供应商（kb_s_ 开头）还没有「单据类型 / 供应商付款时长」字段时，
-  // 按 id 从种子补齐（仅补缺，不覆盖已有值；手工新增供应商不参与）。
-  function migrateSupplierPayments() {
-    var seed = kanbanSeed();
-    if (!seed || !Array.isArray(seed.suppliers) || !state.suppliers.length) return 0;
-    var allKb = state.suppliers.every(function (s) { return String(s.id).indexOf('kb_s_') === 0; });
-    if (!allKb) return 0;
-    var byId = {};
-    seed.suppliers.forEach(function (x) { byId[x.id] = x; });
-    var changed = 0;
-    state.suppliers = state.suppliers.map(function (s) {
-      if (s.docType !== undefined || s.payDurationDays !== undefined) return s;
-      var ss = byId[s.id];
+    var next = state.suppliers.map(function (s) {
+      if (String(s.id).indexOf('kb_s_') !== 0) return s;
+      var ss = findSeedSup(s);
       if (!ss) return s;
       changed++;
-      var c = {};
-      Object.keys(s).forEach(function (k) { c[k] = s[k]; });
-      c.docType = String(ss.docType || '');
-      c.payDurationDays = (typeof ss.payDurationDays === 'number' && isFinite(ss.payDurationDays)) ? ss.payDurationDays : null;
-      return c;
+      return JSON.parse(JSON.stringify(ss));
     });
+    if (changed) state.suppliers = sanitizeSupplierList(next);
+    state.meta = state.meta || {};
+    state.meta.supplierSchema = ver;
     return changed;
   }
 
@@ -1318,20 +1740,19 @@
     return { companies: companies, records: records };
   }
   var SAMPLE_SUPPLIERS = [
-    { name: '示例·华东大流通医药', owner: '陈国程', positions: ['大流通', '批发'], arrivalDays: 7, paymentDays: 30, docType: '对公付款', payDurationDays: 3.5, settlement: '月结30天', varietyCount: 12, amount: 860, note: '华东区域主配，账期稳定' },
-    { name: '示例·康泰药业', owner: '许金亮', positions: ['药企'], arrivalDays: 15, paymentDays: 0, docType: '预付款', payDurationDays: 1.2, settlement: '预付款', varietyCount: 4, amount: 320, note: '厂家直供，需预付' },
-    { name: '示例·乐药优选供应链', owner: '', positions: ['乐药', '贴牌'], arrivalDays: 5, paymentDays: 15, docType: '对公付款', payDurationDays: 4.8, settlement: '票到付款', varietyCount: 9, amount: 540, note: '乐药平台比价采购' },
-    { name: '示例·北方医药批发', owner: '', positions: ['批发', '大流通'], arrivalDays: 10, paymentDays: 45, docType: '对公付款', payDurationDays: 6.1, settlement: '月结45天', varietyCount: 18, amount: 1120, note: '' },
-    { name: '示例·仁和贴牌事业部', owner: '', positions: ['贴牌', '药企'], arrivalDays: 20, paymentDays: 30, docType: '预付款', payDurationDays: 2.0, settlement: '月结30天', varietyCount: 6, amount: 260, note: '贴牌 OEM，起订量较高' }
+    { name: '示例·华东大流通医药', positions: ['大流通'], varietyCount: 12, amount: 860, payMethod: '账期', creditLimit: 50, paymentDays: 30, nextPayMethod: '账期', nextCreditLimit: 100, nextPaymentDays: 30 },
+    { name: '示例·康泰药业', positions: ['药企'], varietyCount: 4, amount: 320, payMethod: '预付款', creditLimit: 0, paymentDays: 0, nextPayMethod: '预付款', nextCreditLimit: 0, nextPaymentDays: 0 },
+    { name: '示例·乐药优选供应链', positions: ['乐药'], varietyCount: 9, amount: 540, payMethod: '账期', creditLimit: 10, paymentDays: 15, nextPayMethod: '账期', nextCreditLimit: 20, nextPaymentDays: 30 },
+    { name: '示例·北方医药批发', positions: ['批发'], varietyCount: 18, amount: 1120, payMethod: '账期', creditLimit: 100, paymentDays: 45, nextPayMethod: '账期', nextCreditLimit: 120, nextPaymentDays: 60 },
+    { name: '示例·仁和贴牌事业部', positions: ['贴牌', '药企'], varietyCount: 6, amount: 260, payMethod: '预付款50%', creditLimit: 10, paymentDays: 0, nextPayMethod: '预付款50%', nextCreditLimit: 10, nextPaymentDays: 0 }
   ];
   function generateSampleSuppliers() {
     return SAMPLE_SUPPLIERS.map(function (s, i) {
       return {
-        id: 'sample_s' + (i + 1), name: s.name, owner: s.owner || '',
-        arrivalDays: s.arrivalDays, paymentDays: s.paymentDays,
-        docType: s.docType || '', payDurationDays: s.payDurationDays == null ? null : s.payDurationDays,
-        settlement: s.settlement,
-        varietyCount: s.varietyCount, amount: s.amount, positions: s.positions.slice(), note: s.note
+        id: 'sample_s' + (i + 1), name: s.name, positions: s.positions.slice(),
+        varietyCount: s.varietyCount, amount: s.amount,
+        payMethod: s.payMethod, creditLimit: s.creditLimit, paymentDays: s.paymentDays,
+        nextPayMethod: s.nextPayMethod, nextCreditLimit: s.nextCreditLimit, nextPaymentDays: s.nextPaymentDays
       };
     });
   }
@@ -1481,6 +1902,7 @@
     else if (ui.view === 'suppliers') renderSuppliers();
     else if (ui.view === 'turnover') renderTurnover();
     else if (ui.view === 'settings') renderSettings();
+    else if (ui.view === 'daily') renderDailyExports();
     updateSampleBanner();
   }
 
@@ -2494,7 +2916,7 @@
       else if (f.pos !== 'all') { if (s.positions.indexOf(f.pos) < 0) return false; }
       if (!supplierColsMatch(s)) return false;
       if (!q) return true;
-      var hay = [s.name, s.owner || '', s.docType || '', s.settlement, s.note, s.contractTerms, s.contractFile, s.positions.join(' ')].join(' ').toLowerCase();
+      var hay = [s.name, s.payMethod || '', s.nextPayMethod || '', s.positions.join(' ')].join(' ').toLowerCase();
       return hay.indexOf(q) >= 0;
     });
   }
@@ -2503,11 +2925,12 @@
       count: list.length,
       varietySum: sumOf(list.map(function (s) { return s.varietyCount; })),
       amountSum: sumOf(list.map(function (s) { return s.amount; })),
-      arrivalAvg: avgOf(list.map(function (s) { return s.arrivalDays; })),
-      arrivalRange: minMaxOf(list.map(function (s) { return s.arrivalDays; })),
+      creditSum: sumOf(list.map(function (s) { return s.creditLimit; })),
+      nextCreditSum: sumOf(list.map(function (s) { return s.nextCreditLimit; })),
       paymentAvg: avgOf(list.map(function (s) { return s.paymentDays; })),
       paymentRange: minMaxOf(list.map(function (s) { return s.paymentDays; })),
-      payDurationAvg: avgOf(list.map(function (s) { return s.payDurationDays; })),
+      nextPaymentAvg: avgOf(list.map(function (s) { return s.nextPaymentDays; })),
+      nextPaymentRange: minMaxOf(list.map(function (s) { return s.nextPaymentDays; })),
       posCounts: SUPPLIER_POSITIONS.map(function (p) {
         return { name: p, count: list.filter(function (s) { return s.positions.indexOf(p) >= 0; }).length };
       })
@@ -2520,42 +2943,36 @@
         if (state.suppliers[i].id === ui.suppliers.editingId) { editing = state.suppliers[i]; break; }
       }
     }
-    var s = editing || { name: '', owner: '', arrivalDays: null, paymentDays: null, docType: '', payDurationDays: null, settlement: '', varietyCount: null, amount: null, positions: [], note: '', contractTerms: '', contractFile: '', paymentBasis: 'estimate' };
+    var s = editing || { name: '', positions: [], varietyCount: null, amount: null, payMethod: '', creditLimit: null, paymentDays: null, nextPayMethod: '', nextCreditLimit: null, nextPaymentDays: null };
     var checks = SUPPLIER_POSITIONS.map(function (p) {
       var on = s.positions.indexOf(p) >= 0;
       return '<label class="check-chip"><input type="checkbox" name="positions" value="' + escapeHtml(p) + '"' + (on ? ' checked' : '') + '><span>' + escapeHtml(p) + '</span></label>';
     }).join('');
+    var payList = '<datalist id="payMethodSuggestions"><option value="账期"></option><option value="预付款"></option><option value="预付款50%"></option></datalist>';
     return '<section class="panel form-panel" id="supplierFormPanel" aria-label="' + (editing ? '编辑供应商' : '新增供应商') + '">' +
       '<div class="panel-head"><div><h3 class="panel-title">' + (editing ? '编辑供应商 · ' + escapeHtml(editing.name) : '新增供应商') + '</h3>' +
-      '<p class="panel-sub">带 * 为必填；数值留空表示暂未掌握；定位可多选，一家供应商可同时属于多个定位。付款依据标记（合同 / 估算）随看板数据载入生成：合同明确账期的标「合同」，无合同依据的标「估算」。单据类型、供应商付款时长取自「付款时长」表（单据类型取最新一张单据，付款时长为已支付单据的平均天数），可在此修正。</p></div></div>' +
+      '<p class="panel-sub">带 * 为必填；数值留空表示暂未掌握；定位可多选。字段与《供应商台账》的 10 列一致：供应商、定位、品种数量（个）、规模金额（万元）、付款方式、账期额度（万）、付款周期（天）、27年付款方式、27年账期额度、27年付款周期。规模金额、品种数量在每天 08:00 中宝入库单更新时会按「购进 · 正式」入库单重算覆盖，其余列以台账为准。</p></div></div>' +
       '<form id="supplierForm" class="entity-form" autocomplete="off" novalidate>' +
         '<div class="form-grid">' +
           '<div class="form-field span-2"><label for="supName">供应商名称 <span class="req">*</span></label>' +
             '<input class="text-input" id="supName" name="name" maxlength="60" value="' + escapeHtml(s.name) + '" placeholder="如：华东医药商业" required></div>' +
-          '<div class="form-field"><label for="supOwner">负责人</label>' +
-            '<input class="text-input" id="supOwner" name="owner" maxlength="20" value="' + escapeHtml(s.owner || '') + '" placeholder="采购负责人，如：陈国程"></div>' +
-          '<div class="form-field"><label for="supSettlement">结算方式</label>' +
-            '<input class="text-input" id="supSettlement" name="settlement" list="settlementSuggestions" maxlength="30" value="' + escapeHtml(s.settlement) + '" placeholder="如：月结30天"></div>' +
-          '<div class="form-field"><label for="supArrival">报货在途天数（天）</label>' +
-            '<input class="text-input" id="supArrival" name="arrivalDays" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.arrivalDays)) + '" placeholder="如：7"></div>' +
-          '<div class="form-field"><label for="supPayment">付款周期（天）</label>' +
-            '<input class="text-input" id="supPayment" name="paymentDays" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.paymentDays)) + '" placeholder="如：30"></div>' +
-          '<div class="form-field"><label for="supDocType">单据类型</label>' +
-            '<input class="text-input" id="supDocType" name="docType" list="docTypeSuggestions" maxlength="20" value="' + escapeHtml(s.docType || '') + '" placeholder="如：预付款、对公付款">' +
-            '<datalist id="docTypeSuggestions"><option value="预付款"></option><option value="对公付款"></option></datalist></div>' +
-          '<div class="form-field"><label for="supPayDuration">供应商付款时长（天）</label>' +
-            '<input class="text-input" id="supPayDuration" name="payDurationDays" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.payDurationDays)) + '" placeholder="如：3.2"></div>' +
           '<div class="form-field"><label for="supVariety">品种数量（个）</label>' +
             '<input class="text-input" id="supVariety" name="varietyCount" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.varietyCount)) + '" placeholder="如：12"></div>' +
           '<div class="form-field"><label for="supAmount">规模金额（万元）</label>' +
             '<input class="text-input" id="supAmount" name="amount" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.amount)) + '" placeholder="如：860"></div>' +
+          '<div class="form-field"><label for="supPayMethod">付款方式</label>' +
+            '<input class="text-input" id="supPayMethod" name="payMethod" list="payMethodSuggestions" maxlength="20" value="' + escapeHtml(s.payMethod || '') + '" placeholder="如：账期、预付款">' + payList + '</div>' +
+          '<div class="form-field"><label for="supCreditLimit">账期额度（万元）</label>' +
+            '<input class="text-input" id="supCreditLimit" name="creditLimit" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.creditLimit)) + '" placeholder="如：50"></div>' +
+          '<div class="form-field"><label for="supPayment">付款周期（天）</label>' +
+            '<input class="text-input" id="supPayment" name="paymentDays" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.paymentDays)) + '" placeholder="如：30"></div>' +
+          '<div class="form-field"><label for="supNextPayMethod">27年付款方式</label>' +
+            '<input class="text-input" id="supNextPayMethod" name="nextPayMethod" list="payMethodSuggestions" maxlength="20" value="' + escapeHtml(s.nextPayMethod || '') + '" placeholder="如：账期、预付款"></div>' +
+          '<div class="form-field"><label for="supNextCreditLimit">27年账期额度（万元）</label>' +
+            '<input class="text-input" id="supNextCreditLimit" name="nextCreditLimit" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.nextCreditLimit)) + '" placeholder="如：100"></div>' +
+          '<div class="form-field"><label for="supNextPayment">27年付款周期（天）</label>' +
+            '<input class="text-input" id="supNextPayment" name="nextPaymentDays" inputmode="decimal" autocomplete="off" value="' + escapeHtml(formatEditable(s.nextPaymentDays)) + '" placeholder="如：30"></div>' +
           '<div class="form-field span-2"><span class="field-label-static">定位（可多选）</span><div class="pos-checks" role="group" aria-label="供应商定位">' + checks + '</div></div>' +
-          '<div class="form-field span-2"><label for="supContractTerms">合同付款条款（依据）</label>' +
-            '<textarea class="text-input contract-textarea" id="supContractTerms" name="contractTerms" rows="2" maxlength="300" placeholder="上游合同中的付款/账期条款要点，如：每月20日对账，收到发票后5个工作日内付款">' + escapeHtml(s.contractTerms || '') + '</textarea></div>' +
-          '<div class="form-field span-2"><label for="supContractFile">合同文件</label>' +
-            '<input class="text-input" id="supContractFile" name="contractFile" maxlength="200" value="' + escapeHtml(s.contractFile || '') + '" placeholder="如：九州通-浙江睿择合同.pdf"></div>' +
-          '<div class="form-field span-2"><label for="supNote">备注（可选）</label>' +
-            '<input class="text-input" id="supNote" name="note" maxlength="80" value="' + escapeHtml(s.note) + '" placeholder="如：付款依据 / 补充说明"></div>' +
         '</div>' +
         '<div class="form-actions">' +
           '<button type="submit" class="btn btn-primary">' + (editing ? '保存修改' : '添加供应商') + '</button>' +
@@ -2565,91 +2982,80 @@
       '</form>' +
     '</section>';
   }
-  function basisTagHtml(s) {
-    if (s.paymentBasis === 'contract') {
-      var tip = '付款周期依据上游合同' + (s.contractFile ? '：' + s.contractFile : '');
-      return '<span class="basis-tag" data-basis="contract" title="' + escapeHtml(tip) + '">合同</span>';
-    }
-    if (s.paymentBasis === 'estimate') {
-      return '<span class="basis-tag" data-basis="estimate" title="无明确合同账期：按「供应商情况」表的结算方式估算">估算</span>';
-    }
-    return '';
-  }
   function supplierFilterRowHtml() {
     var f = supCols();
     return '<tr class="col-filter-row">' +
       '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'name', f.name, false, '供应商') + '</th>' +
-      '<th scope="col" class="col-filter-cell">' + colFilterSelectHtml('sup', 'owner', f.owner, ownerFilterOptions('sup'), '负责人') + '</th>' +
       '<th scope="col" class="col-filter-cell">' + colFilterSelectHtml('sup', 'pos', ui.suppliers.pos || 'all', posFilterOptions(), '定位') + '</th>' +
       '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'varietyCount', f.varietyCount, true, '品种数量') + '</th>' +
       '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'amount', f.amount, true, '规模金额（万元）') + '</th>' +
-      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'arrivalDays', f.arrivalDays, true, '报货在途天数') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterSelectHtml('sup', 'payMethod', f.payMethod, payMethodFilterOptions('payMethod'), '付款方式') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'creditLimit', f.creditLimit, true, '账期额度（万元）') + '</th>' +
       '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'paymentDays', f.paymentDays, true, '付款周期') + '</th>' +
-      '<th scope="col" class="col-filter-cell">' + colFilterSelectHtml('sup', 'docType', f.docType, docTypeFilterOptions(), '单据类型') + '</th>' +
-      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'payDuration', f.payDuration, true, '供应商付款时长') + '</th>' +
-      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'settlement', f.settlement, false, '结算方式') + '</th>' +
-      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'note', f.note, false, '付款依据 / 备注') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterSelectHtml('sup', 'nextPayMethod', f.nextPayMethod, payMethodFilterOptions('nextPayMethod'), '27年付款方式') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'nextCreditLimit', f.nextCreditLimit, true, '27年账期额度（万元）') + '</th>' +
+      '<th scope="col" class="col-filter-cell">' + colFilterInputHtml('sup', 'nextPaymentDays', f.nextPaymentDays, true, '27年付款周期') + '</th>' +
       '<th scope="col" class="col-filter-cell"></th>' +
     '</tr>';
   }
   function supplierTableHtml(list) {
     var isEmpty = !list.length;
     var st = supplierStats(list);
+    function cellNum(v, digits) { return v == null ? '<span class="empty-cell">—</span>' : fmtNum(v, digits == null ? 2 : digits, digits == null ? 2 : 0); }
+    function cellText(v) { return v ? escapeHtml(v) : '<span class="empty-cell">—</span>'; }
     var rows = isEmpty
-      ? '<tr class="empty-row"><td colspan="12">没有符合筛选条件的供应商。可调整列筛选、搜索词或定位筛选，或点击「清除列筛选」。</td></tr>'
+      ? '<tr class="empty-row"><td colspan="11">没有符合筛选条件的供应商。可调整列筛选、搜索词或定位筛选，或点击「清除列筛选」。</td></tr>'
       : list.map(function (s) {
       var pos = s.positions.length
         ? s.positions.map(function (p) { return '<span class="pos-tag" data-pos="' + escapeHtml(p) + '">' + escapeHtml(p) + '</span>'; }).join('')
         : '<span class="empty-cell">未标注</span>';
       return '<tr>' +
         '<th scope="row" class="col-company"><span class="company-cell">' + escapeHtml(s.name) + '</span></th>' +
-        '<td class="owner-cell">' + (s.owner ? escapeHtml(s.owner) : '<span class="empty-cell">—</span>') + '</td>' +
         '<td><span class="pos-tags">' + pos + '</span></td>' +
-        '<td class="num">' + (s.varietyCount == null ? '<span class="empty-cell">—</span>' : fmtNum(s.varietyCount, 0, 0)) + '</td>' +
-        '<td class="num">' + (s.amount == null ? '<span class="empty-cell">—</span>' : fmtNum(s.amount, 2, 2)) + '</td>' +
-        '<td class="num">' + fmtDays(s.arrivalDays) + '</td>' +
-        '<td class="num">' + fmtDays(s.paymentDays) + basisTagHtml(s) + '</td>' +
-        '<td>' + (s.docType ? escapeHtml(s.docType) : '<span class="empty-cell">—</span>') + '</td>' +
-        '<td class="num">' + payDurHtml(s.payDurationDays) + '</td>' +
-        '<td class="settle-cell"' + (s.contractTerms ? ' title="' + escapeHtml(s.contractTerms) + '"' : '') + '>' + (s.settlement ? escapeHtml(s.settlement) : '<span class="empty-cell">—</span>') + '</td>' +
-        '<td class="note-cell"' + (s.note ? ' title="' + escapeHtml(s.note) + '"' : '') + '>' + (s.note ? escapeHtml(s.note) : '<span class="empty-cell">—</span>') + '</td>' +
+        '<td class="num">' + cellNum(s.varietyCount, 0) + '</td>' +
+        '<td class="num">' + cellNum(s.amount, 2) + '</td>' +
+        '<td>' + cellText(s.payMethod) + '</td>' +
+        '<td class="num">' + cellNum(s.creditLimit, 2) + '</td>' +
+        '<td class="num">' + fmtDays(s.paymentDays) + '</td>' +
+        '<td>' + cellText(s.nextPayMethod) + '</td>' +
+        '<td class="num">' + cellNum(s.nextCreditLimit, 2) + '</td>' +
+        '<td class="num">' + fmtDays(s.nextPaymentDays) + '</td>' +
         '<td class="action-cell"><button type="button" class="btn btn-sm" data-action="supplier-edit" data-id="' + escapeHtml(s.id) + '">编辑</button> <button type="button" class="btn btn-sm btn-danger" data-action="supplier-delete" data-id="' + escapeHtml(s.id) + '">删除</button></td>' +
       '</tr>';
     }).join('');
     var totalRow = '<tr class="total-row">' +
       '<td class="col-company">合计 / 平均</td>' +
       '<td>—</td>' +
-      '<td>—</td>' +
       '<td class="num">' + (st.varietySum == null ? '—' : fmtNum(st.varietySum, 0, 0)) + '</td>' +
       '<td class="num">' + (st.amountSum == null ? '—' : fmtNum(st.amountSum, 2, 2)) + '</td>' +
-      '<td class="num">' + fmtDays(st.arrivalAvg) + '</td>' +
+      '<td>—</td>' +
+      '<td class="num">' + (st.creditSum == null ? '—' : fmtNum(st.creditSum, 2, 2)) + '</td>' +
       '<td class="num">' + fmtDays(st.paymentAvg) + '</td>' +
       '<td>—</td>' +
-      '<td class="num">' + fmtDays(st.payDurationAvg) + '</td>' +
-      '<td>—</td><td>—</td><td></td>' +
+      '<td class="num">' + (st.nextCreditSum == null ? '—' : fmtNum(st.nextCreditSum, 2, 2)) + '</td>' +
+      '<td class="num">' + fmtDays(st.nextPaymentAvg) + '</td>' +
+      '<td></td>' +
     '</tr>';
-    var contractN = list.filter(function (s) { return s.paymentBasis === 'contract'; }).length;
     return '<div class="table-scroll" role="region" aria-label="供应商台账" tabindex="0">' +
       '<table class="data-table supplier-table" aria-label="供应商台账">' +
         '<thead><tr>' +
           '<th scope="col" class="col-company">供应商</th>' +
-          '<th scope="col">负责人</th>' +
           '<th scope="col">定位</th>' +
           '<th scope="col" class="num"><span class="th-name">品种数量</span><span class="th-unit">个</span></th>' +
           '<th scope="col" class="num"><span class="th-name">规模金额</span><span class="th-unit">万元</span></th>' +
-          '<th scope="col" class="num"><span class="th-name">报货在途天数</span><span class="th-unit">天</span></th>' +
+          '<th scope="col">付款方式</th>' +
+          '<th scope="col" class="num"><span class="th-name">账期额度</span><span class="th-unit">万元</span></th>' +
           '<th scope="col" class="num"><span class="th-name">付款周期</span><span class="th-unit">天</span></th>' +
-          '<th scope="col">单据类型</th>' +
-          '<th scope="col" class="num"><span class="th-name">供应商付款时长</span><span class="th-unit">天</span></th>' +
-          '<th scope="col">结算方式（合同摘要）</th>' +
-          '<th scope="col">付款依据 / 备注</th>' +
+          '<th scope="col">27年付款方式</th>' +
+          '<th scope="col" class="num"><span class="th-name">27年账期额度</span><span class="th-unit">万元</span></th>' +
+          '<th scope="col" class="num"><span class="th-name">27年付款周期</span><span class="th-unit">天</span></th>' +
           '<th scope="col">操作</th>' +
         '</tr>' + supplierFilterRowHtml() + '</thead>' +
         '<tbody>' + rows + '</tbody>' +
         (isEmpty ? '' : '<tfoot>' + totalRow + '</tfoot>') +
       '</table>' +
     '</div>' +
-    '<div class="table-footnote"><span>合计 / 平均基于当前显示的 ' + list.length + ' 家供应商；表头下方每列可筛选（列筛选与上方搜索、定位筛选叠加生效；数值列输入数字精确匹配、最小-最大 或 >=n / <=n）；报货在途天数、付款周期、供应商付款时长为已填值供应商的简单平均。单据类型取「付款时长」表最新一张单据（按首次提单日期，同日按单据编号）的「单据类型」；供应商付款时长 = 已支付单据（支付日期有值）的（支付日期 − 首次提单日期）平均天数（按日期时间差换算为天，保留 1 位小数），无单据显示「—」。付款周期中 ' + contractN + ' 家标「合同」为上游合同明确的账期，其余按结算方式估算；悬停「付款周期」「结算方式」可看合同条款要点。</span></div>';
+    '<div class="table-footnote"><span>合计 / 平均基于当前显示的 ' + list.length + ' 家供应商；表头下方每列可筛选（列筛选与上方搜索、定位筛选叠加生效；数值列输入数字精确匹配、最小-最大 或 >=n / <=n）；品种数量、规模金额、账期额度、27年账期额度为合计，付款周期、27年付款周期为已填值供应商的简单平均。供应商管理 10 列取自《供应商台账_2026-12-31.xlsx》：付款方式、账期额度、付款周期、27年三列与定位以台账为准；规模金额、品种数量在每天 08:00 中宝入库单更新时会按「购进 · 正式」入库单重算覆盖。可在「编辑」中修改任一家供应商。</span></div>';
   }
   function renderSuppliers() {
     var root = $('#view-suppliers');
@@ -2657,7 +3063,7 @@
     var all = state.suppliers;
     var hasData = all.length > 0;
     var html = '<div class="view-head">' +
-      '<div><h2 class="view-title">供应商管理</h2><p class="view-sub">维护供应商的负责人（采购负责人）、报货在途天数、付款周期、单据类型、供应商付款时长（付款时长表）、结算方式（含上游合同付款条款）、规模（品种数量、金额）与定位；付款周期旁标注依据（合同 / 估算）；规模为静态档案，可随时修改，所有修改自动保存到本机。</p></div>' +
+      '<div><h2 class="view-title">供应商管理</h2><p class="view-sub">按《供应商台账_2026-12-31.xlsx》的 10 列维护供应商：供应商、定位、品种数量（个）、规模金额（万元）、付款方式、账期额度（万）、付款周期（天）、27年付款方式、27年账期额度、27年付款周期。付款方式、账期额度、付款周期与 27 年三列以台账为准；规模金额、品种数量在每天 08:00 中宝入库单更新时会按「购进 · 正式」入库单重算覆盖。所有修改自动保存到本机。</p></div>' +
       '<div class="head-actions">' +
         '<button type="button" class="btn" data-action="import-kanban-xlsx" title="选择与《看板数据.xlsx》相同结构的表格（.xlsx），在本机重新计算供应商与品种周转">导入看板表格（.xlsx）</button>' +
         '<button type="button" class="btn" data-action="export-suppliers"' + (hasData ? '' : ' disabled') + '>导出 CSV</button>' +
@@ -2671,12 +3077,13 @@
     if (!hasData) {
       if (!ui.suppliers.formOpen) {
         var seed = kanbanSeed();
+        var lgS = (seed && seed.meta && seed.meta.supplierLedger) || {};
         html += '<div class="empty-state">' +
           '<span class="empty-icon">' + ICON_EMPTY + '</span>' +
           '<h2 class="empty-title">还没有供应商档案</h2>' +
           '<p class="empty-text">' + (seed
-            ? '可一键载入《' + escapeHtml(seed.meta && seed.meta.source ? seed.meta.source : '看板数据.xlsx') + '》的聚合结果（' + fmtNum(seed.suppliers.length, 0, 0) + ' 家供应商：报货在途天数、付款周期与结算方式（含 ' + fmtNum((seed.meta && seed.meta.contracts && seed.meta.contracts.matchedSuppliers) || 0, 0, 0) + ' 家上游合同付款条款）、品种数量、金额与定位），也可以新增或手工维护。'
-            : '新增第一家供应商，记录报货在途天数、付款周期、结算方式、规模（品种数量、金额）与定位（大流通、药企、批发、贴牌、乐药）；也可以载入示例数据快速体验。') + '</p>' +
+            ? '可一键载入供应商台账（' + fmtNum(seed.suppliers.length, 0, 0) + ' 家供应商的 10 列：供应商、定位、品种数量、规模金额、付款方式、账期额度、付款周期、27年付款方式、27年账期额度、27年付款周期' + (lgS.source ? '，取自《' + escapeHtml(lgS.source) + '》' : '') + '），也可以新增或手工维护。'
+            : '新增第一家供应商，记录定位、品种数量、规模金额、付款方式、账期额度、付款周期与 27 年信息；也可以载入示例数据快速体验。') + '</p>' +
           '<div class="empty-actions">' +
             (seed ? '<button type="button" class="btn btn-primary" data-action="load-kanban">载入看板原始数据（' + fmtNum(seed.suppliers.length, 0, 0) + ' 家）</button>' : '') +
             '<button type="button" class="btn' + (seed ? '' : ' btn-primary') + '" data-action="import-kanban-xlsx">导入看板表格（.xlsx）</button>' +
@@ -2693,13 +3100,12 @@
     var tagged = all.filter(function (s) { return s.positions.length; }).length;
     var varietyOwners = all.filter(function (s) { return s.varietyCount != null; }).length;
     var amountAvg = avgOf(all.map(function (s) { return s.amount; }));
-    var contractN = all.filter(function (s) { return s.paymentBasis === 'contract'; }).length;
     html += '<div class="kpi-grid">' +
       kpiCardHtml({ main: true, label: '供应商总数', unit: '家', value: String(st.count), foot: '已标注定位 ' + tagged + ' 家' }) +
       kpiCardHtml({ label: '合作品种总数', unit: '个', value: st.varietySum == null ? null : fmtNum(st.varietySum, 0, 0), foot: varietyOwners ? '来自 ' + varietyOwners + ' 家供应商' : '暂无数据' }) +
       kpiCardHtml({ label: '规模金额合计', unit: '万元', value: st.amountSum == null ? null : fmtNum(st.amountSum, 2, 2), foot: amountAvg == null ? '暂无数据' : '家均 ' + fmtNum(amountAvg, 2, 2) + ' 万元' }) +
-      kpiCardHtml({ label: '平均报货在途天数', unit: '天', value: fmtDays(st.arrivalAvg), foot: rangeFoot(st.arrivalRange) }) +
-      kpiCardHtml({ label: '平均付款周期', unit: '天', value: fmtDays(st.paymentAvg), foot: st.paymentRange ? ('范围 ' + fmtDays(st.paymentRange.min) + '–' + fmtDays(st.paymentRange.max) + ' 天' + (contractN ? ' · 合同 ' + contractN + ' 家' : '')) : (contractN ? '合同 ' + contractN + ' 家' : '暂无数据') }) +
+      kpiCardHtml({ label: '账期额度合计', unit: '万元', value: st.creditSum == null ? null : fmtNum(st.creditSum, 2, 2), foot: '27年合计 ' + fmtNum(st.nextCreditSum || 0, 2, 2) + ' 万元' }) +
+      kpiCardHtml({ label: '平均付款周期', unit: '天', value: fmtDays(st.paymentAvg), foot: (st.paymentRange ? ('范围 ' + fmtDays(st.paymentRange.min) + '–' + fmtDays(st.paymentRange.max) + ' 天') : '暂无数据') + ' · 27年平均 ' + fmtDays(st.nextPaymentAvg) + ' 天' }) +
     '</div>';
 
     var maxPos = Math.max.apply(null, st.posCounts.map(function (p) { return p.count; }).concat([1]));
@@ -2716,12 +3122,35 @@
       '<div class="bar-list compact">' + posRows + '</div>' +
     '</section>';
 
+    // 付款方式分布：按 2026 年台账的「付款方式」统计，右侧附 27 年付款方式家数
+    function payDistOf(field) {
+      var counts = {};
+      all.forEach(function (s) { var t = String(s[field] || '').trim() || '未填'; counts[t] = (counts[t] || 0) + 1; });
+      return Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a] || a.localeCompare(b, 'zh-CN'); }).map(function (k) { return [k, counts[k]]; });
+    }
+    var payDist = payDistOf('payMethod');
+    var nextPayMap = {};
+    payDistOf('nextPayMethod').forEach(function (kv) { nextPayMap[kv[0]] = kv[1]; });
+    var maxPay = Math.max.apply(null, payDist.map(function (kv) { return Math.max(kv[1], nextPayMap[kv[0]] || 0); }).concat([1]));
+    var payRows = payDist.map(function (kv) {
+      var pct = Math.round((kv[1] / maxPay) * 100);
+      return '<div class="bar-row">' +
+        '<span class="bar-name">' + escapeHtml(kv[0]) + '</span>' +
+        '<div class="bar-track" role="img" aria-label="' + escapeHtml(kv[0] + ' ' + kv[1] + ' 家，27年 ' + (nextPayMap[kv[0]] || 0) + ' 家') + '"><div class="bar-fill' + (pct ? '' : ' zero') + '" style="width:' + pct + '%"></div></div>' +
+        '<span class="bar-val">' + kv[1] + ' 家 · 27年 ' + (nextPayMap[kv[0]] || 0) + ' 家</span>' +
+      '</div>';
+    }).join('');
+    html += '<section class="panel">' +
+      '<div class="panel-head"><div><h3 class="panel-title">付款方式分布</h3><p class="panel-sub">按台账「付款方式」统计家数，右侧为「27年付款方式」的家数；柱长按两者中的较大值取比例。</p></div></div>' +
+      '<div class="bar-list compact">' + payRows + '</div>' +
+    '</section>';
+
     var filterOpts = '<option value="all">全部定位</option>' + SUPPLIER_POSITIONS.map(function (p) {
       return '<option value="' + escapeHtml(p) + '"' + (ui.suppliers.pos === p ? ' selected' : '') + '>' + escapeHtml(p) + '</option>';
     }).join('') + '<option value="none"' + (ui.suppliers.pos === 'none' ? ' selected' : '') + '>未标注定位</option>';
 
     html += '<div class="toolbar">' +
-      '<input type="search" class="text-input search-input" id="supplierSearch" placeholder="搜索名称、负责人、单据类型、结算方式、合同条款…" aria-label="搜索供应商" value="' + escapeHtml(ui.suppliers.q) + '">' +
+      '<input type="search" class="text-input search-input" id="supplierSearch" placeholder="搜索名称、付款方式、定位…" aria-label="搜索供应商" value="' + escapeHtml(ui.suppliers.q) + '">' +
       '<select class="text-input" id="supplierPosFilter" aria-label="按定位筛选">' + filterOpts + '</select>' +
       '<span class="entry-count" id="supplierFilterCount" role="status" aria-live="polite"></span>' +
       '<button type="button" class="btn btn-sm" id="supClearColFilters" data-action="clear-sup-colfilters"' + (supColsActiveCount() ? '' : ' disabled') + '>清除列筛选</button>' +
@@ -2772,11 +3201,12 @@
       return;
     }
     var fields = [
-      ['arrivalDays', 'supArrival', '报货在途天数'],
-      ['paymentDays', 'supPayment', '付款周期'],
-      ['payDurationDays', 'supPayDuration', '供应商付款时长'],
       ['varietyCount', 'supVariety', '品种数量'],
-      ['amount', 'supAmount', '规模金额']
+      ['amount', 'supAmount', '规模金额'],
+      ['creditLimit', 'supCreditLimit', '账期额度'],
+      ['paymentDays', 'supPayment', '付款周期'],
+      ['nextCreditLimit', 'supNextCreditLimit', '27年账期额度'],
+      ['nextPaymentDays', 'supNextPayment', '27年付款周期']
     ];
     var nums = {};
     for (var j = 0; j < fields.length; j++) {
@@ -2790,39 +3220,27 @@
     }
     var positions = [];
     $$('#supplierForm input[name="positions"]:checked').forEach(function (cb) { positions.push(cb.value); });
-    var settlementEl = document.getElementById('supSettlement');
-    var noteEl = document.getElementById('supNote');
-    var contractTermsEl = document.getElementById('supContractTerms');
-    var contractFileEl = document.getElementById('supContractFile');
-    var settlement = String(settlementEl ? settlementEl.value : '').trim();
-    var note = String(noteEl ? noteEl.value : '').trim();
-    var contractTerms = String(contractTermsEl ? contractTermsEl.value : '').trim();
-    var contractFile = String(contractFileEl ? contractFileEl.value : '').trim();
-    var ownerEl = document.getElementById('supOwner');
-    var owner = String(ownerEl ? ownerEl.value : '').trim().slice(0, 20);
-    var docTypeEl = document.getElementById('supDocType');
-    var docType = String(docTypeEl ? docTypeEl.value : '').trim().slice(0, 20);
+    var payMethodEl = document.getElementById('supPayMethod');
+    var nextPayMethodEl = document.getElementById('supNextPayMethod');
+    var payMethod = String(payMethodEl ? payMethodEl.value : '').trim().slice(0, 20);
+    var nextPayMethod = String(nextPayMethodEl ? nextPayMethodEl.value : '').trim().slice(0, 20);
     if (editing) {
       editing.name = name;
-      editing.owner = owner;
-      editing.arrivalDays = nums.arrivalDays;
-      editing.paymentDays = nums.paymentDays;
-      editing.docType = docType;
-      editing.payDurationDays = nums.payDurationDays;
-      editing.settlement = settlement;
+      editing.positions = positions;
       editing.varietyCount = nums.varietyCount;
       editing.amount = nums.amount;
-      editing.positions = positions;
-      editing.note = note;
-      editing.contractTerms = contractTerms;
-      editing.contractFile = contractFile;
+      editing.payMethod = payMethod;
+      editing.creditLimit = nums.creditLimit;
+      editing.paymentDays = nums.paymentDays;
+      editing.nextPayMethod = nextPayMethod;
+      editing.nextCreditLimit = nums.nextCreditLimit;
+      editing.nextPaymentDays = nums.nextPaymentDays;
     } else {
       state.suppliers.push({
-        id: uid('sup_'), name: name, owner: owner,
-        arrivalDays: nums.arrivalDays, paymentDays: nums.paymentDays,
-        docType: docType, payDurationDays: nums.payDurationDays, settlement: settlement,
-        varietyCount: nums.varietyCount, amount: nums.amount, positions: positions, note: note,
-        contractTerms: contractTerms, contractFile: contractFile, paymentBasis: 'estimate'
+        id: uid('sup_'), name: name, positions: positions,
+        varietyCount: nums.varietyCount, amount: nums.amount,
+        payMethod: payMethod, creditLimit: nums.creditLimit, paymentDays: nums.paymentDays,
+        nextPayMethod: nextPayMethod, nextCreditLimit: nums.nextCreditLimit, nextPaymentDays: nums.nextPaymentDays
       });
     }
     ui.suppliers.formOpen = false;
@@ -2838,7 +3256,7 @@
     if (!s) return;
     var ok = await confirmDialog({
       title: '删除供应商',
-      message: '将删除供应商「' + s.name + '」的档案（负责人、报货在途天数、付款周期、结算方式、规模与定位）。此操作无法撤销。',
+      message: '将删除供应商「' + s.name + '」的档案（供应商台账 10 列：定位、品种数量、规模金额、付款方式、账期额度、付款周期与 27 年信息）。此操作无法撤销。',
       confirmLabel: '删除供应商',
       danger: true
     });
@@ -2853,18 +3271,18 @@
     if (!state.suppliers.length) { toast('当前没有可导出的供应商', 'error'); return; }
     var list = filteredSuppliers();
     if (!list.length) { toast('当前筛选条件下没有可导出的供应商', 'error'); return; }
-    var header = ['供应商', '负责人', '定位', '品种数量(个)', '规模金额(万元)', '报货在途天数(天)', '付款周期(天)', '单据类型', '供应商付款时长(天)', '付款依据', '结算方式', '合同条款', '合同文件', '备注'];
+    var header = ['供应商', '定位', '品种数量(个)', '规模金额(万元)', '付款方式', '账期额度(万元)', '付款周期(天)', '27年付款方式', '27年账期额度(万元)', '27年付款周期(天)'];
     var rows = list.map(function (s) {
       return [
-        s.name, s.owner || '', s.positions.join('、'),
+        s.name, s.positions.join('、'),
         s.varietyCount == null ? '' : s.varietyCount,
         s.amount == null ? '' : round2(s.amount),
-        s.arrivalDays == null ? '' : s.arrivalDays,
+        s.payMethod || '',
+        s.creditLimit == null ? '' : round2(s.creditLimit),
         s.paymentDays == null ? '' : s.paymentDays,
-        s.docType || '',
-        s.payDurationDays == null ? '' : s.payDurationDays,
-        s.paymentBasis === 'contract' ? '合同' : (s.paymentBasis === 'estimate' ? '估算' : ''),
-        s.settlement, s.contractTerms || '', s.contractFile || '', s.note
+        s.nextPayMethod || '',
+        s.nextCreditLimit == null ? '' : round2(s.nextCreditLimit),
+        s.nextPaymentDays == null ? '' : s.nextPaymentDays
       ];
     });
     downloadCsv('供应商台账_' + todayStamp() + '.csv', header, rows);
@@ -3439,7 +3857,7 @@
     if (!TURN_SUBS.some(function (s) { return s.key === sub; })) sub = 'items';
 
     var html = '<div class="view-head">' +
-      '<div><h2 class="view-title">品种周转</h2><p class="view-sub">库存 = 中宝业务库存 + 摇钱树可售库存 + 10 家药房门店剩余可用库存（摇钱树可售库存按「门店名称」并入分门店明细与门店汇总的门店库存）；销量取 10 家药房门店的 7 天 / 30 天销量（「发货渠道 = 汇总」= 仓库 + 门店；「安全库存」两列）。<strong>周转天数 =（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数</strong>（表格新增金额列，缺列时按成本价折算）；补货建议按 7 天 / 30 天销量给出。</p></div>' +
+      '<div><h2 class="view-title">品种周转</h2><p class="view-sub">库存 = 中宝业务库存 + 摇钱树可售库存 + 10 家药房门店剩余可用库存（摇钱树可售库存按「门店名称」并入分门店明细与门店汇总的门店库存）；销量取 10 家药房门店的 7 天 / 30 天销量（「发货渠道 = 汇总」= 仓库 + 门店；「安全库存」两列；统计区间为当前日期的近 30 天，每天 08:00 自动导出更新）。<strong>周转天数 =（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数</strong>（表格新增金额列，缺列时按成本价折算）；补货建议按 7 天 / 30 天销量给出。</p></div>' +
       '<div class="head-actions">' +
         '<button type="button" class="btn" data-action="import-kanban-xlsx" title="选择与《看板数据.xlsx》相同结构的表格（.xlsx），在本机重新计算供应商与品种周转">导入看板表格（.xlsx）</button>' +
         '<button type="button" class="btn" data-action="export-turnover"' + (hasData ? '' : ' disabled') + '>导出当前视图 CSV</button>' +
@@ -3816,7 +4234,7 @@
             '<button type="button" class="btn" data-action="load-sample">' + (hasSample ? '重新载入示例数据' : '载入示例数据') + '</button>' +
             '<button type="button" class="btn btn-danger" data-action="clear-all">清空全部数据</button>' +
           '</div>' +
-          '<p class="hint" style="margin-top:10px">「导入看板表格（.xlsx）」可选择电脑上的《看板数据.xlsx》同结构表格（含「采购 入库日期」「日销售数据」「摇钱树库存」「供应商情况」「中宝库存…」工作表），在本机解析并按同一口径重新计算供应商与品种周转（每月更新数据时直接导入新表格即可；公司指标不受影响）。周转天数按金额口径（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数 计算：新表格可在「日销售数据」表增加「期初库存金额」「期末库存金额」「周期销售金额」「销售周期天数」四列（10 家药房「发货渠道 = 汇总」行；汇总行缺失时用仓库 + 门店 行之和）；表格未含这四列时按成本价（进价）折算（中宝最近进价 → 采购最近含税单价 → 摇钱树上次补货价格），缺进价的商品显示「—」。' + (kanbanSeed() ? '「载入看板原始数据」会用内置的《' + escapeHtml((kanbanSeed().meta && kanbanSeed().meta.source) || '看板数据.xlsx') + '》聚合结果（' + kanbanSeed().suppliers.length + ' 家供应商（含 ' + ((kanbanSeed().meta && kanbanSeed().meta.contracts && kanbanSeed().meta.contracts.matchedSuppliers) || 0) + ' 家上游合同付款条款）、' + kanbanSeed().turnItems.length + ' 个品种周转记录（10 家药房门店口径：中宝业务库存 + 摇钱树可售库存 + 门店剩余可用库存；摇钱树可售库存按门店名称并入分门店门店库存，含 7 天/30 天销量与分门店明细））覆盖当前供应商与品种周转，公司指标数据不受影响。' : '') + '示例数据以「示例·」开头的 4 家示例公司、5 家示例供应商与 5 个示例品种写入，仅覆盖示例自身，不会改动你自己的数据；可随时点击顶部横幅或再次操作清除。</p>' +
+          '<p class="hint" style="margin-top:10px">「导入看板表格（.xlsx）」可选择电脑上的《看板数据.xlsx》同结构表格（含「采购 入库日期」「日销售数据」「摇钱树库存」「供应商情况」「中宝库存…」工作表），在本机解析并按同一口径重新计算供应商与品种周转（每月更新数据时直接导入新表格即可；公司指标不受影响）。周转天数按金额口径（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数 计算：新表格可在「日销售数据」表增加「期初库存金额」「期末库存金额」「周期销售金额」「销售周期天数」四列（10 家药房「发货渠道 = 汇总」行；汇总行缺失时用仓库 + 门店 行之和）；表格未含这四列时按成本价（进价）折算（中宝最近进价 → 采购最近含税单价 → 摇钱树上次补货价格），缺进价的商品显示「—」。' + (kanbanSeed() ? '「载入看板原始数据」会用内置的《' + escapeHtml((kanbanSeed().meta && kanbanSeed().meta.source) || '看板数据.xlsx') + '》聚合结果（' + kanbanSeed().suppliers.length + ' 家供应商（供应商管理 10 列' + (kanbanSeed().meta && kanbanSeed().meta.supplierLedger && kanbanSeed().meta.supplierLedger.source ? '，取自《' + escapeHtml(kanbanSeed().meta.supplierLedger.source) + '》' : '') + '）、' + kanbanSeed().turnItems.length + ' 个品种周转记录（10 家药房门店口径：中宝业务库存 + 摇钱树可售库存 + 门店剩余可用库存；摇钱树可售库存按门店名称并入分门店门店库存，含 7 天/30 天销量与分门店明细））覆盖当前供应商与品种周转，公司指标数据不受影响。' : '') + '示例数据以「示例·」开头的 4 家示例公司、5 家示例供应商与 5 个示例品种写入，仅覆盖示例自身，不会改动你自己的数据；可随时点击顶部横幅或再次操作清除。</p>' +
         '</section>' +
 
       '</div>';
@@ -4016,24 +4434,39 @@
     }
     return ok;
   }
+  function shareNoteText() {
+    var seed = kanbanSeed();
+    var gen = seed && seed.meta && seed.meta.generatedAt ? String(seed.meta.generatedAt) : '';
+    var s = dailySync;
+    if (s && s.syncedAt) {
+      var base = '观看页在每次数据更新（每天 08:00 定时任务或更新脚本）后自动重新生成并同步：最近同步 ' + fmtLocalDateTime(s.syncedAt) +
+        (s.verified ? '，线上校验通过' : '') + (s.commit ? '，提交 ' + String(s.commit).slice(0, 7) : '');
+      var vs = viewerSyncState(dailySalesMeta());
+      if (vs.state === 'synced') return base + '，当前与最新数据一致；其他人刷新链接即可看到最新数据。';
+      if (vs.state === 'failed') return base + '；最近一次同步失败：' + (s.error || '未知错误') + '。';
+      return base + '；' + vs.text + '。';
+    }
+    if (s && !s.ok && s.error) return '观看页自动同步最近一次失败：' + s.error + '（数据更新完成后会自动重试，也可运行 tools/publish_share_viewer.py）。';
+    return '链接中的数据是只读分享页的看板数据' + (gen ? '（生成于 ' + gen + '）' : '') + '；每次数据更新后会自动重新生成并同步，其他人刷新链接即可看到最新数据。';
+  }
+  function updateShareNote() {
+    var note = document.getElementById('shareNote');
+    if (note) note.textContent = shareNoteText();
+  }
   function openShareDialog() {
     var dlg = document.getElementById('shareDialog');
     var inp = document.getElementById('shareLinkInput');
     if (inp) inp.value = SHARE_VIEW_URL;
     var link = document.getElementById('shareOpenLink');
     if (link) link.setAttribute('href', SHARE_VIEW_URL);
-    var note = document.getElementById('shareNote');
-    if (note) {
-      var seed = kanbanSeed();
-      var gen = seed && seed.meta && seed.meta.generatedAt ? String(seed.meta.generatedAt) : '';
-      note.textContent = '链接中的数据是只读分享页的看板数据快照' + (gen ? '（生成于 ' + gen + '）' : '') + '；本机新增、编辑或导入的数据不会自动同步到该链接。';
-    }
+    updateShareNote();
     if (dlg) {
       if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
       else if (!dlg.open) dlg.setAttribute('open', '');
     }
     var cp = document.getElementById('shareCopyBtn');
     if (cp && cp.focus) cp.focus();
+    refreshDailySync().then(function () { updateShareNote(); }).catch(function () {});
   }
   function closeShareDialog() {
     var dlg = document.getElementById('shareDialog');
@@ -4083,6 +4516,8 @@
         case 'goto-import': switchView('import'); break;
         case 'goto-dashboard': switchView('dashboard'); break;
         case 'goto-settings': switchView('settings'); break;
+        case 'daily-refresh': refreshDailySync().then(function () { if (ui.view === 'daily') renderDailyExports(); }).catch(function () {}); refreshDailyHistory(true); break;
+        case 'export-daily-csv': exportDailyCsv(); break;
         case 'export-csv': exportCsv(); break;
         case 'copy-table': copyTable(); break;
         case 'load-sample': loadSampleData(); break;
@@ -4117,6 +4552,8 @@
         case 'open-share': openShareDialog(); break;
         case 'close-share': closeShareDialog(); break;
         case 'copy-share-link': copyShareLink(); break;
+        case 'manual-update': manualUpdateNow(); break;
+        case 'close-manual': closeManualDialog(); break;
       }
     });
     var shareDlg = document.getElementById('shareDialog');
@@ -4125,6 +4562,14 @@
       shareDlg.addEventListener('close', function () {
         var sb = document.getElementById('shareBtn');
         if (sb && sb.focus) { try { sb.focus(); } catch (e) { /* ignore */ } }
+      });
+    }
+    var manualDlg = document.getElementById('manualUpdateDialog');
+    if (manualDlg) {
+      manualDlg.addEventListener('click', function (e) { if (e.target === manualDlg) closeManualDialog(); });
+      manualDlg.addEventListener('close', function () {
+        var mb = document.getElementById('manualUpdateBtn');
+        if (mb && mb.focus) { try { mb.focus(); } catch (e) { /* ignore */ } }
       });
     }
 
@@ -4228,11 +4673,9 @@
     if (boot) boot.textContent = '正在读取本地数据…';
     await refreshCapabilities();
     await loadState();
-    var migrated = migrateContractTerms();
-    var ownersMigrated = migrateSupplierOwners();
-    var payMigrated = migrateSupplierPayments();
+    var migrated = migrateSupplierLedger();
     var turnMigrated = migrateTurnItems();
-    if (migrated || ownersMigrated || payMigrated || turnMigrated) { await flushSave(); }
+    if (migrated || turnMigrated) { await flushSave(); }
     await initBrand();
     ui.period = latestDataPeriod() || currentPeriod();
     if (!getMetric(ui.chartMetric)) ui.chartMetric = state.metrics[0] ? state.metrics[0].id : 'revenue';
@@ -4242,11 +4685,14 @@
     syncTabs();
     renderCurrentView();
     var notes = [];
-    if (migrated) notes.push('已按上游合同更新 ' + migrated + ' 家供应商的付款依据');
-    if (ownersMigrated) notes.push('已按对码表规则更新 ' + ownersMigrated + ' 家供应商的负责人（睿择编码为空的行不计负责人）');
-    if (payMigrated) notes.push('已按「付款时长」表补充 ' + payMigrated + ' 家供应商的单据类型 / 供应商付款时长');
+    if (migrated) notes.push('已按《供应商台账》替换 ' + migrated + ' 家供应商的档案（供应商管理 10 列）');
     if (turnMigrated) notes.push('已按最新看板口径更新 ' + turnMigrated + ' 个商品周转记录（金额口径周转 + 负责人）');
     if (notes.length) toast(notes.join('；'));
+    try { await checkDailySalesUpdate(false); } catch (e2) { /* ignore */ }
+    try { await refreshDailyHistory(false); } catch (e3) { /* ignore */ }
+    try { await refreshDailySync(); } catch (e4) { /* ignore */ }
+    window.addEventListener('focus', function () { if (ui.booted) checkDailySalesUpdate(false); });
+    setInterval(function () { if (ui.booted) checkDailySalesUpdate(false); }, DAILY_CHECK_MS);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

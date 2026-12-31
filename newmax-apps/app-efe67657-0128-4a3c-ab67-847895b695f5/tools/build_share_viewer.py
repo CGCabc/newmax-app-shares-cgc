@@ -3,9 +3,13 @@
 
 用法：
     python tools/build_share_viewer.py
-数据来源：src/kanban-seed.js（内置看板数据种子：85 家供应商、4,450 个商品、13,154 条分门店明细）。
+    （或由 tools/publish_share_viewer.py 调用 build_viewer() 生成并推送到 GitHub Pages）
+数据来源：src/kanban-seed.js（内置看板数据种子：最近一次数据更新后的供应商、商品与分门店明细；
+          种子文件每次更新时会被 tools/daily_*_update.py 重写，mtime 即数据更新时间）。
 输出：share/index.html（约 3.5 MB，内嵌 JSON 数据与计算脚本，离线也能直接打开）。
 """
+import datetime
+import hashlib
 import json
 import os
 import sys
@@ -110,7 +114,7 @@ td.wrapcell{white-space:normal;min-width:180px;max-width:340px}
       <span class="brand-mark" aria-hidden="true">睿</span>
       <div>
         <h1>医药商业公司指标看板<span class="readonly">只读分享页</span></h1>
-        <p class="sub">看板数据 · 数据来源《%%SOURCE%%》· 生成于 %%GEN_DATE%% · 数据为生成时的快照，供直接查看，不含录入与导入功能</p>
+        <p class="sub">看板数据 · 数据来源《%%SOURCE%%》· 数据更新于 %%GEN_DATE%% · 只读展示，不含录入与导入功能 · 每次数据更新后自动同步</p>
       </div>
     </div>
     <label class="target" for="targetDays">补货目标库存天数
@@ -124,15 +128,18 @@ td.wrapcell{white-space:normal;min-width:180px;max-width:340px}
   <details class="method" id="methodNote">
     <summary>数据来源与统计口径</summary>
     <ul class="method-list">
-      <li><strong>数据来源：</strong>《%%SOURCE%%》看板数据的聚合结果（生成于 %%GEN_DATE%%）：%%SUP_COUNT%% 家供应商、%%TI_COUNT%% 个商品、%%DETAIL_COUNT%% 条分门店明细；只统计 10 家指定药房（山东定惠、沈阳定惠、广州佑安、重庆定惠、厦门定惠、金华定惠、苏州定惠、北京定惠、长沙定惠、遵义定惠）。</li>
+      <li><strong>数据来源：</strong>《%%SOURCE%%》看板数据的聚合结果（数据更新于 %%GEN_DATE%%）：%%SUP_COUNT%% 家供应商、%%TI_COUNT%% 个商品、%%DETAIL_COUNT%% 条分门店明细；只统计 10 家指定药房（山东定惠、沈阳定惠、广州佑安、重庆定惠、厦门定惠、金华定惠、苏州定惠、北京定惠、长沙定惠、遵义定惠）。</li>
       <li><strong>库存：</strong>总库存 = 中宝业务库存 + 摇钱树可售库存 + 10 家药房门店剩余可用库存（商品维度三渠道分列，不重复计）。分门店品种明细与门店汇总的<strong>门店库存</strong> = 该门店「日销售数据 · 发货渠道 = 门店」的剩余可用库存 +「摇钱树库存」表按「门店名称」归属到该门店的可售库存。</li>
+      <li><strong>日销售数据取数入口：</strong>商家服务中心 → 采购管理 → 「%%SALES_SOURCE%%」（<code>b.ruizehealth.com/purchase/perDaySellStockupRequirement</code>），按「统计区间」选择<strong>当前日期的近 30 天</strong>（每日 08:00 自动按当天日期重新导出更新）点击「导出（带明细）」，导出的表即《%%SOURCE%%》的「日销售数据」表；本页取其中 10 家药房「发货渠道 = 汇总」行的「安全库存(近7天销量)」「安全库存(近30天销量)」与「发货渠道 = 门店」行的「库存（仓库/门店剩余可用库存）」，统计区间随每天导出滚动为「当前日期近 30 天」。</li>
+      <li><strong>摇钱树库存取数入口：</strong>乐药供应商服务（<code>isupplier.leyopharm.com/create-supply/create#/</code>）→ 商品管理 → 「品种管理」（运营中品种）→ 点击「导出」，导出的表即《%%SOURCE%%》的「摇钱树库存」表（列结构：合作公司、合作仓、本公司商品编码、商品名称、规格、生产厂家、乐药编码、可售库存、库存金额、近7天销量、近30天销量、上次补货价格等，可含「门店名称」）；本应用按乐药编码汇总各合作仓的「可售库存」作为摇钱树库存，并按「门店名称」归属到药房门店（导出表没有「门店名称」列时按底本「合作仓 → 门店名称」对应关系归属）；每日 08:00 自动按当天数据导出更新。</li>
+      <li><strong>中宝库存 / 入库单取数入口：</strong>桌面「睿择 ERP 外网客户端」（中宝数智供应链管理系统，Xdwlnet）→ 仓库管理 → 库存管理 → 「商品库存查询」→ 表格右键「文件导出」，导出的表即《%%SOURCE%%》的「中宝库存」表（列：商品编码、品名规格、生产企业、单位、包装规格、仓库库存、业务库存、最近进价、国零价、零售编码），按商品编码取「业务库存」；→ 进货管理 → 进货业务单查询 → 「入库单查询」→ 表格右键「文件导出」，导出的表即「采购 入库日期」表（含税金额 = 供应商规模金额 / 入库金额）；导出前可勾选「显示零库存商品」并点「刷新」以包含零库存商品；每日 08:00 由 NewMax 定时任务调用 <code>tools/zb_desktop_export.py</code> 在中宝客户端中自动完成这两步导出并另存，再由 <code>tools/daily_zb_update.py</code> 重算（导出期间短暂占用鼠标键盘，需客户端已登录）；也可手动导出后运行脚本。</li>
+      <li><strong>每日自动更新：</strong>NewMax 每天 08:00 按三个数据来源导出重算：① 定时任务打开「日销售备货需求表」按当前日期近 30 天导出，由 <code>tools/daily_sales_update.py</code> 重算；② 定时任务打开乐药供应商服务「品种管理」（运营中品种）导出摇钱树库存，由 <code>tools/daily_yq_update.py</code> 重算；③ 定时任务在桌面中宝客户端中运行 <code>tools/zb_desktop_export.py</code> 自动导出「商品库存查询」与「入库单查询」并另存，再由 <code>tools/daily_zb_update.py</code> 重算（更新中宝库存与供应商入库金额）。三个脚本合并重算后写入应用数据并更新主应用「品种周转」（有入库单时同时更新「供应商」），并自动重新生成本只读页、推送到 GitHub Pages（<code>tools/publish_share_viewer.py</code>；本页数据更新于 %%GEN_DATE%%）；每次更新完成后刷新本页即可看到最新数据。</li>
       <li><strong>销量：</strong>取 10 家药房「日销售数据」「发货渠道 = 汇总」（= 仓库 + 门店）的「安全库存(近7天销量)」（最近 7 天每日销量之和，%%SALES7_RANGE%%）与「安全库存(近30天销量)」（近 30 天窗口）两列。</li>
       <li><strong>周转天数（金额口径）：</strong>（期初库存金额 + 期末库存金额）÷ 2 ÷ 周期销售金额 × 销售周期天数；合计 / 门店汇总按销售金额日均加权：Σ 平均库存金额 ÷ Σ（周期销售金额 ÷ 销售周期天数）；无金额或无销售时显示「—」。内置数据未含表格金额列，按成本价（进价）折算（期末 = 期初 = 库存 × 进价、周期销售金额 = 30 天销量 × 进价、销售周期天数 = 30）。</li>
       <li><strong>补货建议：</strong>max(0, ⌈目标库存天数 × 日均销量 − 库存⌉)。按 7 天口径的日均 = 7 天销量 ÷ 有效天数（最近 7 天有销量的天数，0 按 7 天）；按 30 天口径的日均 = 30 天销量 ÷ 30。商品维度用总库存与 10 家门店合计销量；分门店明细用该门店库存与该门店销量；门店汇总为门店内各商品补货建议之和。目标库存天数可在页面右上角调整（默认 30 天）。</li>
-      <li><strong>负责人（采购负责人）：</strong>取自对码表「采购负责人」；对码表中「睿择编码」（B 列）为空的行不计负责人（共 %%OWNER_SKIPPED%% 行）。供应商按「供货单位」匹配（%%SUP_OWNER%% / %%SUP_COUNT%% 家有负责人），商品按 睿择编码 → 中宝编码 → 乐药编码 匹配（%%TI_OWNER%% / %%TI_COUNT%% 个有负责人），未收录显示「—」。</li>
-      <li><strong>单据类型 / 供应商付款时长：</strong>取自「%%PAY_SOURCE%%」的「付款时长」表（%%PAY_ROWS%% 条单据，其中已支付 %%PAY_PAID%% 条），按「收款方」匹配供应商（%%PAY_MATCHED%% / %%SUP_COUNT%% 家有单据）。<strong>单据类型</strong>取该供应商最新一张单据（按「首次提单日期」，同日按单据编号）的「单据类型」；<strong>供应商付款时长</strong> = 已支付单据（「支付日期」有值）的（支付日期 − 首次提单日期）时间差换算为天的平均值，保留 1 位小数；无单据或只有未支付单据显示「—」。</li>
-      <li><strong>报货在途天数：</strong>「购进 · 正式」单据的 制单日期 − 采购订单日期 的平均天数；付款周期优先取上游合同明确账期（标「合同」），其余按结算方式估算（标「估算」）。</li>
-      <li><strong>说明：</strong>本页面是只读分享快照，数据与主应用「载入看板原始数据」后的内置看板数据一致；公司经营指标（月度录入）数据未包含在快照中。</li>
+      <li><strong>负责人（采购负责人）：</strong>取自对码表「采购负责人」；对码表中「睿择编码」（B 列）为空的行不计负责人（共 %%OWNER_SKIPPED%% 行）。商品按 睿择编码 → 中宝编码 → 乐药编码 匹配（%%TI_OWNER%% / %%TI_COUNT%% 个有负责人），未收录显示「—」。</li>
+      <li><strong>供应商台账（10 列）：</strong>取自《%%SUP_LEDGER%%》的供应商台账（%%SUP_COUNT%% 家）：供应商、定位、品种数量（个）、规模金额（万元）、付款方式、账期额度（万）、付款周期（天）、27年付款方式、27年账期额度、27年付款周期。付款方式分布：%%PAY_DIST%%；27年付款方式分布：%%NEXT_PAY_DIST%%；账期额度合计 %%CREDIT_SUM%% 万元，27年账期额度合计 %%NEXT_CREDIT_SUM%% 万元。规模金额、品种数量在每天 08:00 中宝入库单更新时会按「购进 · 正式」入库单重算覆盖，其余列以台账为准。</li>
+      <li><strong>说明：</strong>本页面只读展示看板数据，与主应用当前的「品种周转」「供应商管理」一致（每次数据更新后自动同步）；公司经营指标（月度录入）数据未包含在页面中。</li>
     </ul>
   </details>
 
@@ -145,7 +152,7 @@ td.wrapcell{white-space:normal;min-width:180px;max-width:340px}
 
   <section id="panel-suppliers" class="panel" role="tabpanel" aria-labelledby="tab-suppliers">
     <div class="toolbar">
-      <input type="search" id="supQ" class="input" placeholder="搜索供应商、负责人、结算方式、合同条款…" aria-label="搜索供应商">
+      <input type="search" id="supQ" class="input" placeholder="搜索供应商、付款方式、定位…" aria-label="搜索供应商">
       <select id="supPos" class="input" aria-label="按定位筛选">
         <option value="all">全部定位</option>
         <option value="大流通">大流通</option>
@@ -160,13 +167,13 @@ td.wrapcell{white-space:normal;min-width:180px;max-width:340px}
     <div class="table-scroll" role="region" aria-label="供应商台账表" tabindex="0">
       <table class="tbl" id="supTable" aria-label="供应商台账">
         <thead><tr>
-          <th scope="col">供应商</th><th scope="col">负责人</th><th scope="col">定位</th><th scope="col" class="num">品种数量</th><th scope="col" class="num">规模金额（万元）</th><th scope="col" class="num">报货在途天数</th><th scope="col" class="num">付款周期（天）</th><th scope="col">单据类型</th><th scope="col" class="num">供应商付款时长（天）</th><th scope="col">结算方式（合同摘要）</th><th scope="col">付款依据 / 备注</th>
+          <th scope="col">供应商</th><th scope="col">定位</th><th scope="col" class="num">品种数量</th><th scope="col" class="num">规模金额（万元）</th><th scope="col">付款方式</th><th scope="col" class="num">账期额度（万元）</th><th scope="col" class="num">付款周期（天）</th><th scope="col">27年付款方式</th><th scope="col" class="num">27年账期额度（万元）</th><th scope="col" class="num">27年付款周期（天）</th>
         </tr></thead>
         <tbody id="supBody"></tbody>
         <tfoot id="supFoot"></tfoot>
       </table>
     </div>
-    <p class="foot">规模金额为「购进 · 正式」单据含税金额合计（万元，静态档案）；报货在途天数、付款周期、供应商付款时长为已填值供应商的简单平均；付款周期中「合同」为上游合同明确账期，其余按结算方式估算；单据类型取「付款时长」表最新一张单据（按首次提单日期）的「单据类型」，供应商付款时长 = 已支付单据的（支付日期 − 首次提单日期）平均天数（按日期时间差换算为天，保留 1 位小数），无单据显示「—」。</p>
+    <p class="foot">供应商台账 10 列取自供应商台账表格：定位、付款方式、账期额度、付款周期、27年付款方式、27年账期额度、27年付款周期以台账为准；品种数量、规模金额为合计，「购进 · 正式」入库单更新时重算覆盖；付款周期、27年付款周期为已填值供应商的简单平均（保留 1 位小数）。</p>
   </section>
 
   <section id="panel-items" class="panel hidden" role="tabpanel" aria-labelledby="tab-items">
@@ -241,7 +248,7 @@ td.wrapcell{white-space:normal;min-width:180px;max-width:340px}
     <p class="foot">10 家指定药房门店各一行：门店库存 = 该门店剩余可用库存合计 + 摇钱树归属到该门店的可售库存合计；补货建议为门店内各「门店 × 商品」补货建议之和；周转天数为门店级金额口径加权（Σ 平均库存金额 ÷ Σ（周期销售金额 ÷ 销售周期天数））。</p>
   </section>
 </main>
-<footer class="foot-main wrap">医药商业公司指标看板 · 只读分享页 · 数据快照生成于 %%GEN_DATE%% · 数据来源《%%SOURCE%%》<br>如需更新数据，请联系分享者重新生成分享页。</footer>
+<footer class="foot-main wrap">医药商业公司指标看板 · 只读分享页 · 数据更新于 %%GEN_DATE%% · 数据来源《%%SOURCE%%》<br>每次数据更新后自动同步到本页，刷新即可查看最新数据。</footer>
 
 <script id="seedData" type="application/json">%%SEED_JSON%%</script>
 <script>
@@ -318,15 +325,15 @@ td.wrapcell{white-space:normal;min-width:180px;max-width:340px}
     return o;
   }
   function supTotals() {
-    var o = { count: SUP.length, varieties: 0, amount: 0, arrSum: 0, arrN: 0, paySum: 0, payN: 0, contract: 0, arrAvg: null, payAvg: null };
+    var o = { count: SUP.length, varieties: 0, amount: 0, credit: 0, nextCredit: 0, paySum: 0, payN: 0, nextPaySum: 0, nextPayN: 0, payAvg: null, nextPayAvg: null };
     SUP.forEach(function (s) {
       o.varieties += n(s.varietyCount); o.amount += n(s.amount);
-      if (typeof s.arrivalDays === 'number' && isFinite(s.arrivalDays)) { o.arrSum += s.arrivalDays; o.arrN++; }
+      o.credit += n(s.creditLimit); o.nextCredit += n(s.nextCreditLimit);
       if (typeof s.paymentDays === 'number' && isFinite(s.paymentDays)) { o.paySum += s.paymentDays; o.payN++; }
-      if (s.paymentBasis === 'contract') o.contract++;
+      if (typeof s.nextPaymentDays === 'number' && isFinite(s.nextPaymentDays)) { o.nextPaySum += s.nextPaymentDays; o.nextPayN++; }
     });
-    o.arrAvg = o.arrN ? o.arrSum / o.arrN : null;
     o.payAvg = o.payN ? o.paySum / o.payN : null;
+    o.nextPayAvg = o.nextPayN ? o.nextPaySum / o.nextPayN : null;
     return o;
   }
   function card(label, unit, value, main, foot) {
@@ -340,10 +347,10 @@ td.wrapcell{white-space:normal;min-width:180px;max-width:340px}
       card('周转天数', '天', t.days == null ? '—' : f1(t.days), false, '周期销售 ' + wan(t.salesAmt) + ' 万 · ' + f0(t.withAmt) + '/' + f0(t.count) + ' 个商品有金额') +
       card('补货建议 · 按 7 天销量', '件', f0(t.sug7), false, '需补货 ' + f0(t.sug7n) + ' 个 · 目标 ' + T + ' 天') +
       card('补货建议 · 按 30 天销量', '件', f0(t.sug30), false, '需补货 ' + f0(t.sug30n) + ' 个 · 目标 ' + T + ' 天');
-    document.getElementById('supStrip').innerHTML = '<b>供应商概览：</b>' + f0(st.count) + ' 家 · 合作品种 ' + f0(st.varieties) + ' 个 · 规模金额 ' + f2(st.amount) + ' 万元 · 平均报货在途 ' + (st.arrAvg == null ? '—' : f1(st.arrAvg)) + ' 天 · 平均付款周期 ' + (st.payAvg == null ? '—' : f1(st.payAvg)) + ' 天（其中 ' + f0(st.contract) + ' 家付款周期按上游合同明确账期，标「合同」）';
+    document.getElementById('supStrip').innerHTML = '<b>供应商概览：</b>' + f0(st.count) + ' 家 · 合作品种 ' + f0(st.varieties) + ' 个 · 规模金额 ' + f2(st.amount) + ' 万元 · 账期额度 ' + f2(st.credit) + ' 万元（27年 ' + f2(st.nextCredit) + ' 万元） · 平均付款周期 ' + (st.payAvg == null ? '—' : f1(st.payAvg)) + ' 天（27年 ' + (st.nextPayAvg == null ? '—' : f1(st.nextPayAvg)) + ' 天）';
   }
 
-  // ---------- 供应商台账 ----------
+  // ---------- 供应商台账（供应商台账 10 列） ----------
   var supState = { q: '', pos: 'all' };
   function supFiltered() {
     var q = supState.q.trim().toLowerCase();
@@ -354,41 +361,36 @@ td.wrapcell{white-space:normal;min-width:180px;max-width:340px}
         else if (ps.indexOf(supState.pos) < 0) return false;
       }
       if (!q) return true;
-      var hay = [s.name, s.owner, s.docType, s.settlement, s.contractTerms, s.contractFile, s.note, (s.positions || []).join(' ')].join(' ').toLowerCase();
+      var hay = [s.name, s.payMethod, s.nextPayMethod, (s.positions || []).join(' ')].join(' ').toLowerCase();
       return hay.indexOf(q) >= 0;
     });
   }
   function renderSuppliers() {
     var list = supFiltered();
-    var body = '', o = { varieties: 0, amount: 0, arrSum: 0, arrN: 0, paySum: 0, payN: 0, durSum: 0, durN: 0 };
+    var body = '', o = { varieties: 0, amount: 0, credit: 0, nextCredit: 0, paySum: 0, payN: 0, nextPaySum: 0, nextPayN: 0 };
     list.forEach(function (s) {
       o.varieties += n(s.varietyCount); o.amount += n(s.amount);
-      if (typeof s.arrivalDays === 'number' && isFinite(s.arrivalDays)) { o.arrSum += s.arrivalDays; o.arrN++; }
+      o.credit += n(s.creditLimit); o.nextCredit += n(s.nextCreditLimit);
       if (typeof s.paymentDays === 'number' && isFinite(s.paymentDays)) { o.paySum += s.paymentDays; o.payN++; }
-      if (typeof s.payDurationDays === 'number' && isFinite(s.payDurationDays)) { o.durSum += s.payDurationDays; o.durN++; }
+      if (typeof s.nextPaymentDays === 'number' && isFinite(s.nextPaymentDays)) { o.nextPaySum += s.nextPaymentDays; o.nextPayN++; }
       var tags = (s.positions || []).map(function (p) { return '<span class="tag">' + esc(p) + '</span>'; }).join('') || '<span class="tag">未标注</span>';
-      var basis = s.paymentBasis === 'contract' ? '<span class="tag tag-contract">合同</span>' : (s.paymentBasis === 'estimate' ? '<span class="tag tag-estimate">估算</span>' : '');
-      var pay = (s.paymentDays == null || s.paymentDays === '') ? '—' : f0(n(s.paymentDays));
-      var note = s.contractFile ? ('合同：' + s.contractFile) : (s.note || '—');
-      var noteTitle = s.contractTerms ? (' title="' + esc(s.contractTerms) + '"') : '';
       body += '<tr>' +
         '<td class="wrapcell"><div class="pname">' + esc(s.name) + '</div></td>' +
-        '<td class="owner">' + (s.owner ? esc(s.owner) : '—') + '</td>' +
         '<td>' + tags + '</td>' +
         '<td class="num">' + (s.varietyCount == null ? '—' : f0(n(s.varietyCount))) + '</td>' +
         '<td class="num">' + f2(n(s.amount)) + '</td>' +
-        '<td class="num">' + (s.arrivalDays == null ? '—' : f1(n(s.arrivalDays))) + '</td>' +
-        '<td class="num">' + pay + ' ' + basis + '</td>' +
-        '<td>' + (s.docType ? esc(s.docType) : '—') + '</td>' +
-        '<td class="num">' + (typeof s.payDurationDays === 'number' && isFinite(s.payDurationDays) ? f1(s.payDurationDays) : '—') + '</td>' +
-        '<td class="wrapcell">' + esc(s.settlement || '—') + '</td>' +
-        '<td class="wrapcell"' + noteTitle + '>' + esc(note) + '</td>' +
+        '<td>' + (s.payMethod ? esc(s.payMethod) : '—') + '</td>' +
+        '<td class="num">' + (s.creditLimit == null ? '—' : f2(n(s.creditLimit))) + '</td>' +
+        '<td class="num">' + (s.paymentDays == null ? '—' : f0(n(s.paymentDays))) + '</td>' +
+        '<td>' + (s.nextPayMethod ? esc(s.nextPayMethod) : '—') + '</td>' +
+        '<td class="num">' + (s.nextCreditLimit == null ? '—' : f2(n(s.nextCreditLimit))) + '</td>' +
+        '<td class="num">' + (s.nextPaymentDays == null ? '—' : f0(n(s.nextPaymentDays))) + '</td>' +
         '</tr>';
     });
-    if (!body) body = '<tr><td colspan="11" class="empty">没有符合条件的供应商</td></tr>';
+    if (!body) body = '<tr><td colspan="10" class="empty">没有符合条件的供应商</td></tr>';
     document.getElementById('supBody').innerHTML = body;
-    var avgA = o.arrN ? o.arrSum / o.arrN : null, avgP = o.payN ? o.paySum / o.payN : null, avgD = o.durN ? round1(o.durSum / o.durN) : null;
-    document.getElementById('supFoot').innerHTML = '<tr><td>合计 / 平均</td><td></td><td></td><td class="num">' + f0(o.varieties) + '</td><td class="num">' + f2(o.amount) + '</td><td class="num">' + (avgA == null ? '—' : f1(avgA)) + '</td><td class="num">' + (avgP == null ? '—' : f1(avgP)) + '</td><td>—</td><td class="num">' + (avgD == null ? '—' : f1(avgD)) + '</td><td></td><td></td></tr>';
+    var avgP = o.payN ? o.paySum / o.payN : null, avgNP = o.nextPayN ? o.nextPaySum / o.nextPayN : null;
+    document.getElementById('supFoot').innerHTML = '<tr><td>合计 / 平均</td><td></td><td class="num">' + f0(o.varieties) + '</td><td class="num">' + f2(o.amount) + '</td><td></td><td class="num">' + f2(o.credit) + '</td><td class="num">' + (avgP == null ? '—' : f1(avgP)) + '</td><td></td><td class="num">' + f2(o.nextCredit) + '</td><td class="num">' + (avgNP == null ? '—' : f1(avgNP)) + '</td></tr>';
     document.getElementById('supCount').textContent = '显示 ' + list.length + ' / ' + SUP.length + ' 家';
     document.getElementById('cnt-suppliers').textContent = SUP.length + ' 家';
   }
@@ -592,7 +594,17 @@ td.wrapcell{white-space:normal;min-width:180px;max-width:340px}
 '''
 
 
-def main():
+def seed_updated_text():
+    """数据更新时间：取种子文件 src/kanban-seed.js 的修改时间（每次更新脚本重写种子时即更新时间），
+    格式 YYYY-MM-DD HH:MM；取不到时回退到 meta.generatedAt（只有日期）。"""
+    try:
+        return datetime.datetime.fromtimestamp(os.path.getmtime(SEED_PATH)).strftime("%Y-%m-%d %H:%M")
+    except OSError:
+        return ""
+
+
+def build_viewer():
+    """读取最新内置种子生成 share/index.html，返回信息 dict（不打印，供 publish_share_viewer.py 调用）。"""
     seed = load_seed()
     meta = seed.get("meta") or {}
     summary = meta.get("summary") or {}
@@ -601,21 +613,36 @@ def main():
     detail_count = sum(len(t.get("storeDetails") or []) for t in items)
     seed_json = json.dumps(seed, ensure_ascii=False, separators=(",", ":"))
     seed_json = seed_json.replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    gen_text = seed_updated_text() or str(meta.get("generatedAt") or "")
+    lg_meta = meta.get("supplierLedger") or {}
+    pay_dist = summary.get("sup_payMethod") or {}
+    next_pay_dist = summary.get("sup_nextPayMethod") or {}
+
+    def _dist_txt(d):
+        return "、".join("%s %d 家" % (k, v) for k, v in d.items()) or "—"
+
+    credit_sum = summary.get("sup_creditLimitSum")
+    if credit_sum is None:
+        credit_sum = round(sum(float(s.get("creditLimit") or 0) for s in suppliers), 2)
+    next_credit_sum = summary.get("sup_nextCreditLimitSum")
+    if next_credit_sum is None:
+        next_credit_sum = round(sum(float(s.get("nextCreditLimit") or 0) for s in suppliers), 2)
     reps = {
         "%%SEED_JSON%%": seed_json,
         "%%SOURCE%%": str(meta.get("source") or "看板数据.xlsx"),
-        "%%GEN_DATE%%": str(meta.get("generatedAt") or ""),
+        "%%SALES_SOURCE%%": str(meta.get("salesSource") or "日销售备货需求表"),
+        "%%GEN_DATE%%": gen_text,
         "%%SALES7_RANGE%%": str(meta.get("sales7Range") or ""),
         "%%OWNER_SKIPPED%%": str(meta.get("ownerSkippedRows") or 0),
-        "%%SUP_OWNER%%": str(summary.get("sup_withOwner") or sum(1 for s in suppliers if s.get("owner"))),
         "%%SUP_COUNT%%": str(len(suppliers)),
         "%%TI_OWNER%%": str(summary.get("turn_withOwner") or sum(1 for t in items if t.get("owner"))),
         "%%TI_COUNT%%": str(len(items)),
         "%%DETAIL_COUNT%%": str(detail_count),
-        "%%PAY_SOURCE%%": str(meta.get("paymentSource") or "妙答原始数据.xlsx"),
-        "%%PAY_ROWS%%": str(summary.get("pay_duration_rows") or 0),
-        "%%PAY_PAID%%": str(summary.get("pay_duration_paidRows") or 0),
-        "%%PAY_MATCHED%%": str(summary.get("sup_withDocType") or 0),
+        "%%SUP_LEDGER%%": str(lg_meta.get("source") or "供应商台账"),
+        "%%PAY_DIST%%": _dist_txt(pay_dist),
+        "%%NEXT_PAY_DIST%%": _dist_txt(next_pay_dist),
+        "%%CREDIT_SUM%%": "%.2f" % float(credit_sum or 0),
+        "%%NEXT_CREDIT_SUM%%": "%.2f" % float(next_credit_sum or 0),
     }
     html = TEMPLATE
     for k, v in reps.items():
@@ -627,10 +654,28 @@ def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     with open(OUT_PATH, "w", encoding="utf-8", newline="\n") as f:
         f.write(html)
-    print("written:", OUT_PATH, os.path.getsize(OUT_PATH), "bytes")
-    print("suppliers:", len(suppliers), "| items:", len(items), "| storeDetails:", detail_count)
-    print("seed summary: turn_suggest7", summary.get("turn_suggest7"), "| turn_suggest30", summary.get("turn_suggest30"),
-          "| turn_daysAmt", summary.get("turn_daysAmt"), "| turn_avgAmt", summary.get("turn_avgAmt"), "| turn_withAmt", summary.get("turn_withAmt"))
+    data = html.encode("utf-8")
+    return {
+        "path": OUT_PATH,
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "genText": gen_text,
+        "generatedAt": str(meta.get("generatedAt") or ""),
+        "suppliers": len(suppliers),
+        "items": len(items),
+        "storeDetails": detail_count,
+        "summary": summary,
+    }
+
+
+def main():
+    info = build_viewer()
+    sm = info.get("summary") or {}
+    print("written:", info["path"], info["bytes"], "bytes")
+    print("suppliers:", info["suppliers"], "| items:", info["items"], "| storeDetails:", info["storeDetails"])
+    print("seed summary: turn_suggest7", sm.get("turn_suggest7"), "| turn_suggest30", sm.get("turn_suggest30"),
+          "| turn_daysAmt", sm.get("turn_daysAmt"), "| turn_avgAmt", sm.get("turn_avgAmt"), "| turn_withAmt", sm.get("turn_withAmt"))
+    print("data updated:", info.get("genText"), "| sha256:", info["sha256"])
     return 0
 
 

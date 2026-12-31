@@ -29,8 +29,13 @@
         <button class="tab" id="tab-suppliers" data-view="suppliers" role="tab" aria-selected="false" aria-controls="view-suppliers" type="button">供应商管理</button>
         <button class="tab" id="tab-turnover" data-view="turnover" role="tab" aria-selected="false" aria-controls="view-turnover" type="button">品种周转</button>
         <button class="tab" id="tab-settings" data-view="settings" role="tab" aria-selected="false" aria-controls="view-settings" type="button">设置</button>
+        <button class="tab" id="tab-daily" data-view="daily" role="tab" aria-selected="false" aria-controls="view-daily" type="button">每日导出数据</button>
       </nav>
       <div class="topbar-status">
+        <button class="manual-btn" id="manualUpdateBtn" type="button" data-action="manual-update" aria-haspopup="dialog" aria-controls="manualUpdateDialog" title="立即读取最新导出数据，并查看只读观看页同步状态">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path></svg>
+          <span id="manualUpdateBtnText">手动更新</span>
+        </button>
         <button class="share-btn" id="shareBtn" type="button" data-action="open-share" aria-haspopup="dialog" aria-controls="shareDialog" title="查看并复制只读观看链接">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><path d="M8.6 13.5l6.8 4"></path><path d="M15.4 6.5l-6.8 4"></path></svg>
           <span>分享</span>
@@ -94,6 +99,8 @@
     <section id="view-turnover" class="view" role="tabpanel" aria-labelledby="tab-turnover" hidden></section>
 
     <section id="view-settings" class="view" role="tabpanel" aria-labelledby="tab-settings" hidden></section>
+
+    <section id="view-daily" class="view" role="tabpanel" aria-labelledby="tab-daily" hidden></section>
   </main>
 
   <dialog id="confirmDialog" class="dialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
@@ -112,10 +119,20 @@
       <input id="shareLinkInput" class="text-input share-link-input" type="text" readonly aria-label="只读观看链接" value="https://cgcabc.github.io/pharma-metrics-view/" spellcheck="false">
       <button type="button" class="btn btn-primary" id="shareCopyBtn" data-action="copy-share-link">复制链接</button>
     </div>
-    <p class="share-note" id="shareNote">链接中的数据是只读分享页的看板数据快照；本机新增、编辑或导入的数据不会自动同步到该链接。</p>
+    <p class="share-note" id="shareNote">链接中的数据是只读分享页的看板数据；每次数据更新后会自动重新生成并同步，其他人刷新链接即可看到最新数据。</p>
     <div class="dialog-actions">
       <a class="btn" id="shareOpenLink" href="https://cgcabc.github.io/pharma-metrics-view/" target="_blank" rel="noopener noreferrer">打开观看页 ↗</a>
       <button type="button" class="btn" id="shareCloseBtn" data-action="close-share">关闭</button>
+    </div>
+  </dialog>
+
+  <dialog id="manualUpdateDialog" class="dialog share-dialog manual-dialog" aria-labelledby="manualTitle" aria-describedby="manualDesc">
+    <h2 id="manualTitle" class="dialog-title">手动更新</h2>
+    <p id="manualDesc" class="dialog-message">立即读取本机最新的每日导出数据并应用到界面，同时显示只读观看页的同步状态。</p>
+    <div id="manualUpdateBody" class="manual-body" aria-live="polite"></div>
+    <div class="dialog-actions">
+      <a class="btn" id="manualOpenLink" href="https://cgcabc.github.io/pharma-metrics-view/" target="_blank" rel="noopener noreferrer">打开观看页 ↗</a>
+      <button type="button" class="btn btn-primary" id="manualCloseBtn" data-action="close-manual">关闭</button>
     </div>
   </dialog>
 

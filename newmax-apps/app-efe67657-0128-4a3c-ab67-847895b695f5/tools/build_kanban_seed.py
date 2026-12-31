@@ -5,7 +5,20 @@
   否则分享包不含内置种子、对方打开后没有「载入看板原始数据」按钮。）
 
 用法：
-    python tools/build_kanban_seed.py "C:/Users/EDY/Desktop/看板数据.xlsx"
+    python tools/build_kanban_seed.py "C:/Users/EDY/Desktop/看板数据.xlsx" [妙答原始数据.xlsx] [日销售导出.xlsx] [摇钱树导出.xlsx] [中宝入库单导出.xlsx] [中宝库存导出.xlsx]
+      第 3 个参数可选：用商家服务中心「日销售备货需求表」导出的 xlsx（含「日销售数据 / 日销售备货需求表 / 日销售备货报表」工作表）
+      替换底本中的「日销售数据」表后重算（每日自动更新工具 tools/daily_sales_update.py 使用此入口）。
+      第 4 个参数可选：用乐药供应商服务「商品管理 → 品种管理（运营中品种）→ 导出」的 xlsx
+      替换底本中的「摇钱树库存」表后重算（每日自动更新工具 tools/daily_yq_update.py 使用此入口）。
+      导出表没有「门店名称」列时，按底本「摇钱树库存」表的「合作仓 → 门店名称」对应关系补齐（合作仓对 10 家药房唯一）。
+      第 5 个参数可选：中宝 ERP 客户端（Xdwlnet）「进货管理 → 进货业务单查询 → 入库单查询」导出的入库单 xlsx
+      （列与底本「采购 入库日期」一致）替换底本「采购 入库日期」表，重算供应商规模金额 / 品种数量 / 报货在途天数。
+      第 6 个参数可选：中宝 ERP 客户端「仓库管理 → 库存管理 → 商品库存查询」导出的商品库存 xlsx
+      （列与底本「中宝库存1229」一致）替换底本「中宝库存1229」表，重算中宝业务库存。
+      供应商台账（供应商管理的 10 列）：默认读取 tools/供应商台账_*.xlsx（取文件名日期最新的一份；
+      也可用第 7 个参数指定路径），提供 定位、付款方式、账期额度、付款周期、27年付款方式、27年账期额度、
+      27年付款周期，并在带 --ledger-amounts 时用台账的 品种数量 / 规模金额 覆盖采购表计算结果
+      （用于整体替换为台账；日常每日更新不带该标记，规模金额 / 品种数量仍按入库单重算覆盖）。
 
 工作表与口径：
   1. 采购 入库日期   -> 供应商报货在途天数（采购订单日期 -> 制单日期=品种入库日期）、品种数量、含税金额；
@@ -42,6 +55,7 @@ import os
 import re
 import json
 import math
+import glob
 import datetime
 import collections
 
@@ -50,6 +64,12 @@ import openpyxl
 DEFAULT_XLSX = r"C:/Users/EDY/Desktop/看板数据.xlsx"
 PAYMENTS_XLSX = r"C:/Users/EDY/Desktop/妙答原始数据.xlsx"   # 「付款时长」表来源（可选；不存在时跳过）
 PAYMENT_SHEET = "付款时长"
+SALES_SOURCE_NAME = "日销售备货需求表"
+SALES_SOURCE_URL = "https://b.ruizehealth.com/purchase/perDaySellStockupRequirement"
+YQ_SOURCE_NAME = "乐药供应商服务 · 商品管理 → 品种管理（运营中品种）导出"
+YQ_SOURCE_URL = "https://isupplier.leyopharm.com/create-supply/create#/"
+ZB_SOURCE_NAME = "中宝数智供应链管理系统（睿择 ERP 客户端 Xdwlnet）· 仓库管理 → 库存管理 → 商品库存查询 → 文件导出"
+INBOUND_SOURCE_NAME = "中宝数智供应链管理系统（睿择 ERP 客户端 Xdwlnet）· 进货管理 → 进货业务单查询 → 入库单查询 → 文件导出"
 OUT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "kanban-seed.js")
 TERMS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contract_payment_terms.json")
 
@@ -233,19 +253,268 @@ def load_payment_stats(payments_path, supplier_names):
     return stats, info
 
 
-def build(xlsx_path, payments_path=None):
+# 供应商管理（10 列，来自《供应商台账_YYYY-MM-DD.xlsx》）：定位可选值
+SUPPLIER_POSITIONS = ["大流通", "药企", "批发", "贴牌", "乐药"]
+TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def resolve_ledger_path(path=None):
+    """供应商台账路径：优先用传入的路径；否则取 tools/供应商台账_*.xlsx 中文件名最新的一份。"""
+    if path:
+        return path if os.path.isfile(path) else None
+    cands = sorted(glob.glob(os.path.join(TOOLS_DIR, "供应商台账_*.xlsx")))
+    return cands[-1] if cands else None
+
+
+def _ledger_hdr_key(x):
+    s = re.sub(r"[\s（）()：:]", "", str(x or ""))
+    return s.replace("2027年", "27年").replace("2027", "27")
+
+
+def _ledger_num(v):
+    if v is None or str(v).strip() == "":
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    f = round(f + 0.0, 2)
+    return int(f) if f == int(f) else f
+
+
+def load_supplier_ledger(path, supplier_names=None):
+    """读取《供应商台账_YYYY-MM-DD.xlsx》（单工作表，第一行表头）：
+    供应商、定位、品种数量(个)、规模金额(万元)、付款方式、账期额度（单位：万）、付款周期(天)、
+    27年付款方式、27年账期额度、27年付款周期。
+
+    返回 (ledger, info)：
+      ledger: 供应商名称（按 supplier_names 规范化匹配）-> {
+          positions: [定位], varietyCount, amount, payMethod, creditLimit, paymentDays,
+          nextPayMethod, nextCreditLimit, nextPaymentDays }
+      info: {source, sheet, rows, matched, unmatched}
+    文件不存在时返回 ({}, info)；表头缺少必要列时抛 ValueError。
+    """
+    info = {"source": "", "sheet": "", "rows": 0, "matched": 0, "unmatched": 0, "unmatchedNames": []}
+    if not path or not os.path.isfile(path):
+        return {}, info
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        ws = wb.worksheets[0]
+        if hasattr(ws, "reset_dimensions"):
+            ws.reset_dimensions()
+        rows = list(ws.iter_rows(values_only=True))
+        info["source"] = os.path.basename(path)
+        info["sheet"] = str(ws.title or "")
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
+    if not rows:
+        return {}, info
+    hi = -1
+    keys = []
+    for i in range(min(5, len(rows))):
+        keys = [_ledger_hdr_key(c) for c in (rows[i] or [])]
+        if "供应商" in keys and "付款方式" in keys:
+            hi = i
+            break
+    if hi < 0:
+        raise ValueError("供应商台账「%s」缺少表头（需包含「供应商」「付款方式」等列；实际首行：%s）" % (info["source"], str(rows[0])[:10]))
+
+    def pick(exact=(), prefix=None, exclude_prefix=None):
+        for i, k in enumerate(keys):
+            if k in exact:
+                return i
+        if prefix:
+            for i, k in enumerate(keys):
+                if k.startswith(prefix) and not (exclude_prefix and k.startswith(exclude_prefix)):
+                    return i
+        return -1
+
+    c_name = pick(("供应商",))
+    c_pos = pick(("定位",))
+    c_var = pick(("品种数量个", "品种数量"), prefix="品种数量")
+    c_amt = pick(("规模金额万元", "规模金额"), prefix="规模金额")
+    c_pm = pick(("付款方式",))
+    c_lim = pick(("账期额度单位万", "账期额度万元", "账期额度"), prefix="账期额度", exclude_prefix="27年")
+    c_pd = pick(("付款周期天", "付款周期"), prefix="付款周期", exclude_prefix="27年")
+    c_npm = pick(("27年付款方式",), prefix="27年付款方式")
+    c_nlim = pick(("27年账期额度",), prefix="27年账期额度")
+    c_npd = pick(("27年付款周期",), prefix="27年付款周期")
+    need = [("供应商", c_name), ("定位", c_pos), ("品种数量", c_var), ("规模金额", c_amt), ("付款方式", c_pm),
+            ("账期额度", c_lim), ("付款周期", c_pd), ("27年付款方式", c_npm), ("27年账期额度", c_nlim), ("27年付款周期", c_npd)]
+    missing = [n for n, i in need if i < 0]
+    if missing:
+        raise ValueError("供应商台账「%s」缺少列：%s（实际表头：%s）" % (info["source"], "、".join(missing), str(rows[hi])[:12]))
+
+    canon = {}
+    if supplier_names:
+        for n in supplier_names:
+            canon[re.sub(r"\s+", "", str(n or ""))] = n
+    ledger = {}
+    unmatched = 0
+    for r in rows[hi + 1:]:
+        if r is None:
+            continue
+        nm = str((r[c_name] if c_name < len(r) else "") or "").strip()
+        if not nm:
+            continue
+        info["rows"] += 1
+        key_norm = re.sub(r"\s+", "", nm)
+        if supplier_names:
+            key = canon.get(key_norm)
+            if not key:
+                unmatched += 1
+                info["unmatchedNames"].append(nm)
+                continue
+        else:
+            key = nm
+        pos = []
+        for p in re.split(r"[、,，/;；\s]+", str(r[c_pos] or "").strip()):
+            p = p.strip()
+            if p and p in SUPPLIER_POSITIONS and p not in pos:
+                pos.append(p)
+        ledger[key] = {
+            "positions": pos,
+            "varietyCount": _ledger_num(r[c_var]),
+            "amount": _ledger_num(r[c_amt]),
+            "payMethod": str(r[c_pm] or "").strip(),
+            "creditLimit": _ledger_num(r[c_lim]),
+            "paymentDays": _ledger_num(r[c_pd]),
+            "nextPayMethod": str(r[c_npm] or "").strip(),
+            "nextCreditLimit": _ledger_num(r[c_nlim]),
+            "nextPaymentDays": _ledger_num(r[c_npd]),
+        }
+    info["matched"] = len(ledger)
+    info["unmatched"] = unmatched
+    return ledger, info
+
+
+def _norm_h3(x):
+    return re.sub(r"\s+", "", str(x or "")).replace("（", "(").replace("）", ")")
+
+
+def _load_yq_export(path):
+    """读取乐药供应商服务「商品管理 → 品种管理（运营中品种）→ 导出」的 xlsx。
+    返回 (表头列表, 数据行列表, 工作表名)。
+    兼容：单行表头 / 两行合并表头（如「商品编码 | 商品信息 | 合作公司 | 库存 ...」+ 第二行具体列名）；
+    工作表名优先「摇钱树库存」，否则含「品种」或「库存」的表，再否则取第一个工作表。"""
+    w = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        names = list(w.sheetnames)
+        target = next((n for n in names if str(n) == "摇钱树库存"), None)
+        if not target:
+            target = next((n for n in names if ("品种" in str(n) or "库存" in str(n))), None)
+        if not target:
+            target = names[0]
+        rows = list(w[target].iter_rows(values_only=True))
+        if not rows:
+            raise ValueError("摇钱树导出工作表「%s」为空" % target)
+        hdr_a = list(rows[0])
+        norm_a = [_norm_h3(x) for x in hdr_a]
+        data = rows[1:]
+        if "乐药编码" not in norm_a and len(rows) > 1:
+            hdr_b = list(rows[1])
+            norm_b = [_norm_h3(x) for x in hdr_b]
+            if "乐药编码" in norm_b:
+                width = max(len(hdr_a), len(hdr_b))
+                merged = []
+                for i in range(width):
+                    b = hdr_b[i] if i < len(hdr_b) else None
+                    a = hdr_a[i] if i < len(hdr_a) else None
+                    merged.append(b if (b not in (None, "")) else a)
+                hdr_a = merged
+                data = rows[2:]
+        return hdr_a, data, target
+    finally:
+        try:
+            w.close()
+        except Exception:
+            pass
+
+
+def _load_inbound_export(path):
+    """读取中宝 ERP「进货管理 → 进货业务单查询 → 入库单查询」导出的 xlsx
+    （与底本《看板数据.xlsx》「采购 入库日期」表同列：票据号码、业务类别、制单日期、单据状态、
+    采购订单日期、供货单位、商品编码、品名、生产厂家、数量、含税单价、含税金额 等 36 列）。
+    返回 (表头, 数据行(不含表头), 工作表名)。兼容单行 / 两行合并表头。"""
+    w = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        names = list(w.sheetnames)
+        target = next((n for n in names if str(n) == "采购 入库日期"), None)
+        if not target:
+            target = next((n for n in names if ("入库" in str(n) or "采购" in str(n))), None)
+        if not target:
+            target = names[0]
+        rows = list(w[target].iter_rows(values_only=True))
+        if not rows:
+            raise ValueError("入库单导出工作表「%s」为空" % target)
+        hdr = list(rows[0])
+        data = rows[1:]
+        norm = [_norm_h3(x) for x in hdr]
+        if "供货单位" not in norm and len(rows) > 1 and "供货单位" in [_norm_h3(x) for x in rows[1]]:
+            hb = list(rows[1])
+            width = max(len(hdr), len(hb))
+            hdr = [(hb[i] if (i < len(hb) and hb[i] not in (None, "")) else (hdr[i] if i < len(hdr) else None)) for i in range(width)]
+            data = rows[2:]
+        return hdr, data, target
+    finally:
+        try:
+            w.close()
+        except Exception:
+            pass
+
+
+def _load_zb_export(path):
+    """读取中宝 ERP「仓库管理 → 库存管理 → 商品库存查询」导出的 xlsx（表格右键 → 文件导出）
+    （与底本「中宝库存1229」表同列：商品编码、品名规格、生产企业、单位、包装规格、仓库库存、业务库存、最近进价、国零价、零售编码）。
+    返回 (表头, 数据行(不含表头), 工作表名)。"""
+    w = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        names = list(w.sheetnames)
+        target = next((n for n in names if str(n).startswith("中宝库存")), None)
+        if not target:
+            target = next((n for n in names if "库存" in str(n)), None)
+        if not target:
+            target = names[0]
+        rows = list(w[target].iter_rows(values_only=True))
+        if not rows:
+            raise ValueError("中宝库存导出工作表「%s」为空" % target)
+        return list(rows[0]), rows[1:], target
+    finally:
+        try:
+            w.close()
+        except Exception:
+            pass
+
+
+def build(xlsx_path, payments_path=None, sales_path=None, yq_path=None, inbound_path=None, zb_path=None, ledger_path=None, ledger_amounts=False):
     if payments_path is None:
         payments_path = PAYMENTS_XLSX
     wb = openpyxl.load_workbook(xlsx_path, data_only=True)
 
     # ---------------- 1. 采购 入库日期 ----------------
-    ws = wb["采购 入库日期"]
-    rows = list(ws.iter_rows(values_only=True))
-    hdr = list(rows[0])
-    buy = rows[1:]
+    # 可选用外部导出文件（中宝 ERP「进货管理 → 进货业务单查询 → 入库单查询」→ 表格右键「文件导出」）替换底本的「采购 入库日期」表
+    purchase_override_sheet = ""
+    if inbound_path:
+        hdr, buy, purchase_override_sheet = _load_inbound_export(inbound_path)
+    else:
+        ws = wb["采购 入库日期"]
+        rows = list(ws.iter_rows(values_only=True))
+        hdr = list(rows[0])
+        buy = rows[1:]
 
     def ci(name):
-        return hdr.index(name)
+        if name in hdr:
+            return hdr.index(name)
+        tgt = _norm_h3(name)
+        for _i, _h in enumerate(hdr):
+            if _norm_h3(_h) == tgt:
+                return _i
+        raise ValueError("采购 / 入库单表缺少列「" + name + "」（实际表头：" + str(hdr[:24]) + "）")
 
     sup = {}  # name -> dict
 
@@ -412,74 +681,93 @@ def build(xlsx_path, payments_path=None):
 
     suppliers = []
     terms, terms_meta = load_contract_terms()
-    # 付款时长（《妙答原始数据.xlsx》「付款时长」表）：单据类型取最新一张单据；供应商付款时长 = 已支付单据（支付日期 − 首次提单日期）平均天数
-    pay_stats, pay_info = load_payment_stats(payments_path, sup_names)
+    # 供应商台账（tools/供应商台账_YYYY-MM-DD.xlsx）：供应商管理 10 列的来源
+    #   定位、付款方式、账期额度、付款周期、27年付款方式、27年账期额度、27年付款周期 以台账为准；
+    #   品种数量 / 规模金额默认按采购表（或中宝入库单导出）重算，带 ledger_amounts=True 时用台账值覆盖。
+    ledger_used = resolve_ledger_path(ledger_path)
+    ledger, ledger_info = load_supplier_ledger(ledger_used, sup_names)
+    if ledger_info.get("unmatched"):
+        sys.stderr.write("[build_kanban_seed] 供应商台账有 %d 个供应商名称未匹配到采购表 / 供应商情况表：%s\n" % (
+            ledger_info["unmatched"], "、".join(ledger_info.get("unmatchedNames") or [])[:200]))
     for i, name in enumerate(sup_names):
         se = sup.get(name)
-        st = settle.get(name, {})
-        sheet_settlement = st.get("settlement", "")
-        settlement = sheet_settlement
-        pdays = payment_days(sheet_settlement)
-        contract_terms = ""
-        contract_file = ""
-        basis = "estimate"
-        note_parts = []
-        term = terms.get(name)
-        if term:
-            settlement = (term.get("settlement") or sheet_settlement).strip()
-            cdays = term.get("paymentDays")
-            if cdays is not None:
-                pdays = round1(cdays) if float(cdays) != int(cdays) else int(cdays)
-                basis = "contract"
-            else:
-                # 合同未明确账期（如仅约定承兑期限）：沿用《供应商情况》表估算
-                pdays = payment_days(sheet_settlement)
-                basis = "estimate"
-            contract_terms = (term.get("contract") or "").strip()
-            contract_file = "；".join(term.get("files") or [])
-            if basis == "contract":
-                note_parts.append("合同：" + short_contract_label(term.get("files") or []))
-            else:
-                note_parts.append("合同未明确账期，付款周期沿用估算")
-        else:
-            if settlement:
-                note_parts.append("无对应上游合同，按结算方式估算")
-            else:
-                note_parts.append("无对应上游合同；情况表未收录结算方式")
-        arrival = (sum(se["arrival"]) / len(se["arrival"])) if se and se["arrival"] else None
+        lg = ledger.get(name)
         variety = len(se["varieties"]) if se else None
         amount = round2(se["amount"] / 10000.0) if se else None
-        if se is None:
-            arrival = None
-            variety = None
-            amount = None
-        positions = infer_positions(name, se)
+        if lg:
+            # 台账有该供应商：付款周期 / 定位以台账为准（台账「定位」为空表示未标注）
+            pdays = lg.get("paymentDays")
+            positions = lg.get("positions") or []
+            if ledger_amounts:
+                if lg.get("varietyCount") is not None:
+                    variety = lg["varietyCount"]
+                if lg.get("amount") is not None:
+                    amount = lg["amount"]
+        else:
+            # 台账未收录：回退原口径（上游合同 / 供应商情况表估算付款周期，按采购关系推断定位）
+            st = settle.get(name, {})
+            sheet_settlement = st.get("settlement", "")
+            pdays = payment_days(sheet_settlement)
+            term = terms.get(name)
+            if term:
+                cdays = term.get("paymentDays")
+                if cdays is not None:
+                    pdays = round1(cdays) if float(cdays) != int(cdays) else int(cdays)
+                else:
+                    pdays = payment_days(sheet_settlement)
+            positions = infer_positions(name, se)
         suppliers.append({
             "id": "kb_s_%02d" % (i + 1),
             "name": name,
-            "owner": supplier_owner(name),
-            "arrivalDays": round1(arrival) if arrival is not None else None,
-            "paymentDays": pdays,
-            "docType": pay_stats.get(name, {}).get("docType", ""),
-            "payDurationDays": pay_stats.get(name, {}).get("payDurationDays"),
-            "settlement": settlement,
+            "positions": positions,
             "varietyCount": variety,
             "amount": amount,
-            "positions": positions,
-            "note": "；".join(note_parts)[:80],
-            "contractTerms": contract_terms,
-            "contractFile": contract_file,
-            "paymentBasis": basis,
+            "payMethod": (lg.get("payMethod") or "") if lg else "",
+            "creditLimit": lg.get("creditLimit") if lg else None,
+            "paymentDays": pdays,
+            "nextPayMethod": (lg.get("nextPayMethod") or "") if lg else "",
+            "nextCreditLimit": lg.get("nextCreditLimit") if lg else None,
+            "nextPaymentDays": lg.get("nextPaymentDays") if lg else None,
         })
 
     # ---------------- 2. 日销售数据（门店 = 10 家药房） ----------------
-    ws2 = wb["日销售数据"]
+    # 可选用外部导出文件（商家服务中心「日销售备货需求表」按当前日期近 30 天导出）替换底本的「日销售数据」表
+    sales_override_sheet = ""
+    if sales_path:
+        swb = openpyxl.load_workbook(sales_path, read_only=True, data_only=True)
+        for _n in ("日销售数据", "日销售备货需求表", "日销售备货报表"):
+            if _n in swb.sheetnames:
+                sales_override_sheet = _n
+                break
+        if not sales_override_sheet:
+            # 平台实际导出的工作表名为「日销售备货1」等（前缀「日销售」），一并兼容
+            for _n in swb.sheetnames:
+                if str(_n).startswith("日销售"):
+                    sales_override_sheet = _n
+                    break
+        if not sales_override_sheet:
+            raise ValueError("日销售导出文件中未找到「日销售数据」/「日销售备货需求表」/「日销售备货报表」或以「日销售」开头的工作表：" + str(swb.sheetnames))
+        ws2 = swb[sales_override_sheet]
+        if hasattr(ws2, "reset_dimensions"):
+            # 平台导出的 xlsx 工作表 dimension 写为 A1（流式写出），read_only 模式需重置后再按实际单元格读取
+            ws2.reset_dimensions()
+    else:
+        ws2 = wb["日销售数据"]
     rows2 = list(ws2.iter_rows(values_only=True))
     hdr2 = list(rows2[0])
     ds = rows2[1:]
 
+    def _norm_h2(x):
+        return re.sub(r"\s+", "", str(x or "")).replace("（", "(").replace("）", ")")
+
     def ci2(name):
-        return hdr2.index(name)
+        if name in hdr2:
+            return hdr2.index(name)
+        tgt = _norm_h2(name)
+        for _i, _h in enumerate(hdr2):
+            if _norm_h2(_h) == tgt:
+                return _i
+        raise ValueError("日销售数据表缺少列「" + name + "」（实际表头：" + str(hdr2[:20]) + "…）")
 
     date_cols = [i for i, h in enumerate(hdr2) if isinstance(h, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", h)]
     d7 = date_cols[-7:]     # 最近 7 天（用于计算 7 天有效天数：有销量的天数）
@@ -631,22 +919,38 @@ def build(xlsx_path, payments_path=None):
             it["cs"].update(v["cs"])
 
     # ---------------- 3. 中宝库存（业务库存） ----------------
+    # 可选用外部导出文件（中宝 ERP「仓库管理 → 库存管理 → 商品库存查询」→ 表格右键「文件导出」）替换底本「中宝库存」表
     zb_sheet = None
-    for nm in wb.sheetnames:
-        if str(nm).startswith("中宝库存"):
-            zb_sheet = nm
-            break
+    zb_override_sheet = ""
+    hdr_zb = None
+    zb_data = []
+    if zb_path:
+        hdr_zb, zb_data, zb_override_sheet = _load_zb_export(zb_path)
+        zb_sheet = zb_override_sheet
+    else:
+        for nm in wb.sheetnames:
+            if str(nm).startswith("中宝库存"):
+                zb_sheet = nm
+                break
     zb_stock = {}  # 中宝编码 -> {stock, name, spec, fac}
     if zb_sheet:
-        ws_zb = wb[zb_sheet]
-        rows_zb = list(ws_zb.iter_rows(values_only=True))
-        hdr_zb = list(rows_zb[0])
+        if hdr_zb is None:
+            ws_zb = wb[zb_sheet]
+            rows_zb = list(ws_zb.iter_rows(values_only=True))
+            hdr_zb = list(rows_zb[0])
+            zb_data = rows_zb[1:]
 
         def ci_zb(name):
-            return hdr_zb.index(name)
+            if name in hdr_zb:
+                return hdr_zb.index(name)
+            tgt = _norm_h3(name)
+            for _i, _h in enumerate(hdr_zb):
+                if _norm_h3(_h) == tgt:
+                    return _i
+            raise ValueError("中宝库存表缺少列「" + name + "」（实际表头：" + str(hdr_zb[:16]) + "）")
 
-        col_zb_price = ci_zb("最近进价") if "最近进价" in hdr_zb else -1
-        for r in rows_zb[1:]:
+        col_zb_price = ci_zb("最近进价") if any(_norm_h3(h) == "最近进价" for h in hdr_zb) else -1
+        for r in zb_data:
             zc = str(r[ci_zb("商品编码")] or "").strip()
             if not zc:
                 continue   # 剔除表尾无编码的合计行
@@ -660,17 +964,65 @@ def build(xlsx_path, payments_path=None):
             }
 
     # ---------------- 4. 摇钱树库存（可售库存） ----------------
-    ws3 = wb["摇钱树库存"]
-    rows3 = list(ws3.iter_rows(values_only=True))
-    hdr3 = list(rows3[0])
-    yq_rows = rows3[1:]
+    # 可选用外部导出文件（乐药供应商服务 → 商品管理 → 品种管理（运营中品种）→「导出」）替换底本的「摇钱树库存」表
+    yq_override_sheet = ""
+    if yq_path:
+        hdr3, yq_rows, yq_override_sheet = _load_yq_export(yq_path)
+    else:
+        ws3 = wb["摇钱树库存"]
+        rows3 = list(ws3.iter_rows(values_only=True))
+        hdr3 = list(rows3[0])
+        yq_rows = rows3[1:]
 
-    def ci3(name):
-        return hdr3.index(name)
+    def ci3(*names, contains=None, exclude=None):
+        """定位列：精确匹配（忽略空白与全半角括号）→ 包含匹配；找不到返回 -1。"""
+        normed = [_norm_h3(h) for h in hdr3]
+        for nm in names:
+            t = _norm_h3(nm)
+            if t in normed:
+                return normed.index(t)
+        if contains:
+            for i, h in enumerate(normed):
+                if any(c in h for c in contains) and not any(e in h for e in (exclude or [])):
+                    return i
+        return -1
 
-    col_store3 = ci3("门店名称") if "门店名称" in hdr3 else None
-    col_yq_last = ci3("上次补货价格") if "上次补货价格" in hdr3 else -1
-    col_yq_amt = ci3("库存金额") if "库存金额" in hdr3 else -1
+    def ci3_req(*names, **kw):
+        idx = ci3(*names, **kw)
+        if idx < 0:
+            raise ValueError("摇钱树库存表缺少列「" + names[0] + "」" + ("（外部导出文件：%s）" % os.path.basename(yq_path) if yq_path else "") + "；实际表头：" + str([str(h) for h in hdr3 if h is not None][:30]))
+        return idx
+
+    c3_ly = ci3_req("乐药编码", contains=["乐药编码"])
+    c3_stock = ci3_req("可售库存", contains=["可售库存", "可售数量", "可售"], exclude=["金额", "天数", "日均", "价格", "价"])
+    c3_s7 = ci3_req("近7天销量", contains=["近7天销量"])
+    c3_s30 = ci3_req("近30天销量", contains=["近30天销量"])
+    c3_name = ci3("商品名称", contains=["商品名称", "商品信息"])
+    c3_spec = ci3("规格", contains=["规格"])
+    c3_fac = ci3("生产厂家", contains=["生产厂家"])
+    c3_comp = ci3("合作公司", contains=["合作公司"])
+    c3_wh = ci3("合作仓", contains=["合作仓", "仓库"])
+    c3_ben = ci3("本公司商品编码", contains=["本公司商品编码"])
+    c3_store = ci3("门店名称", contains=["门店名称"])
+    c3_last = ci3("上次补货价格", contains=["上次补货价格"])
+    c3_amt = ci3("库存金额", contains=["库存金额"])
+
+    # 外部导出没有「门店名称」列时：按底本「摇钱树库存」表的「合作仓 → 门店名称」对应关系补齐（合作仓对 10 家药房唯一）
+    yq_store_by_wh = {}
+    if yq_path and c3_store < 0 and c3_wh >= 0 and "摇钱树库存" in wb.sheetnames:
+        _brow = wb["摇钱树库存"].iter_rows(values_only=True)
+        try:
+            _bhdr = [str(x or "").strip() for x in next(_brow)]
+        except StopIteration:
+            _bhdr = []
+        if "合作仓" in _bhdr and "门店名称" in _bhdr:
+            _bi_c, _bi_s = _bhdr.index("合作仓"), _bhdr.index("门店名称")
+            for _br in _brow:
+                _bc = str(_br[_bi_c] or "").strip()
+                _bs = str(_br[_bi_s] or "").strip()
+                if _bc and _bs and _bc not in yq_store_by_wh:
+                    yq_store_by_wh[_bc] = _bs
+
     ys = collections.defaultdict(lambda: {
         "stock": 0.0, "s7": 0.0, "s30": 0.0, "name": "", "spec": "", "fac": "",
         "ben": "", "companies": set(),
@@ -681,28 +1033,32 @@ def build(xlsx_path, payments_path=None):
     yq_price_ly = {}                                  # 乐药编码 -> 成本价（上次补货价格，其次 库存金额 ÷ 可售库存）
     yq_price_ben = {}                                 # 本公司商品编码 -> 成本价
     for r in yq_rows:
-        k = str(r[ci3("乐药编码")] or "").strip()
+        k = str(r[c3_ly] or "").strip()
         if not k:
             continue
         d = ys[k]
-        st = max(0.0, num(r[ci3("可售库存")]))
+        st = max(0.0, num(r[c3_stock]))
         d["stock"] += st
-        d["s7"] += num(r[ci3("近7天销量")])
-        d["s30"] += num(r[ci3("近30天销量")])
-        d["name"] = str(r[ci3("商品名称")] or "").strip()
-        d["spec"] = str(r[ci3("规格")] or "").strip()
-        d["fac"] = str(r[ci3("生产厂家")] or "").strip()
-        d["companies"].add(str(r[ci3("合作公司")] or "").strip())
-        ben = str(r[ci3("本公司商品编码")] or "").strip()
+        d["s7"] += num(r[c3_s7])
+        d["s30"] += num(r[c3_s30])
+        if c3_name >= 0:
+            d["name"] = str(r[c3_name] or "").strip()
+        if c3_spec >= 0:
+            d["spec"] = str(r[c3_spec] or "").strip()
+        if c3_fac >= 0:
+            d["fac"] = str(r[c3_fac] or "").strip()
+        if c3_comp >= 0:
+            d["companies"].add(str(r[c3_comp] or "").strip())
+        ben = str(r[c3_ben] or "").strip() if c3_ben >= 0 else ""
         if ben and not d["ben"]:
             d["ben"] = ben
         price_row = 0.0
-        if col_yq_last >= 0:
-            lp = num(r[col_yq_last])
+        if c3_last >= 0:
+            lp = num(r[c3_last])
             if lp > 0:
                 price_row = lp
-        if price_row <= 0 and col_yq_amt >= 0:
-            amt_v = num(r[col_yq_amt])
+        if price_row <= 0 and c3_amt >= 0:
+            amt_v = num(r[c3_amt])
             if amt_v > 0 and st > 0:
                 price_row = amt_v / st
         if price_row > 0:
@@ -710,7 +1066,11 @@ def build(xlsx_path, payments_path=None):
                 yq_price_ly[k] = price_row
             if ben and ben not in yq_price_ben:
                 yq_price_ben[ben] = price_row
-        store = str(r[col_store3] or "").strip() if col_store3 is not None else ""
+        store = ""
+        if c3_store >= 0:
+            store = str(r[c3_store] or "").strip()
+        elif c3_wh >= 0:
+            store = yq_store_by_wh.get(str(r[c3_wh] or "").strip(), "")
         if store in STORE_NAMES:
             yq_store_seen.add(store)
             if st > 0:
@@ -1064,24 +1424,28 @@ def build(xlsx_path, payments_path=None):
             "days": round1(st_avg_amt / st_daily_sales_amt) if st_daily_sales_amt > 0 else None,
         })
 
-    sup_contract = sum(1 for s in suppliers if s.get("paymentBasis") == "contract")
-    sup_contract_file = sum(1 for s in suppliers if s.get("contractFile"))
+    def _avg_vals(vals):
+        vals = [v for v in vals if v is not None]
+        return round1(sum(vals) / len(vals)) if vals else None
     summary = {
         "suppliers": len(suppliers),
-        "sup_withArrival": sum(1 for s in suppliers if s["arrivalDays"] is not None),
-        "sup_withOwner": sum(1 for s in suppliers if s.get("owner")),
         "ownerSkippedRows": skipped_owner_rows,
-        "sup_withSettlement": sum(1 for s in suppliers if s["settlement"]),
-        "sup_withDocType": sum(1 for s in suppliers if s.get("docType")),
-        "sup_withPayDuration": sum(1 for s in suppliers if s.get("payDurationDays") is not None),
-        "sup_docType": dict(collections.Counter(s.get("docType") for s in suppliers if s.get("docType"))),
-        "pay_duration_rows": pay_info.get("rows", 0),
-        "pay_duration_paidRows": pay_info.get("paidRows", 0),
-        "pay_duration_matched": pay_info.get("matched", 0),
-        "pay_duration_unmatched": pay_info.get("unmatched", 0),
-        "sup_withContract": sup_contract,
-        "sup_contractFile": sup_contract_file,
-        "sup_pos": dict(collections.Counter(p for s in suppliers for p in s["positions"])),
+        "sup_withPos": sum(1 for s in suppliers if s.get("positions")),
+        "sup_pos": dict(collections.Counter(p for s in suppliers for p in s.get("positions") or [])),
+        "sup_payMethod": dict(collections.Counter(s.get("payMethod") for s in suppliers if s.get("payMethod"))),
+        "sup_nextPayMethod": dict(collections.Counter(s.get("nextPayMethod") for s in suppliers if s.get("nextPayMethod"))),
+        "sup_withPayMethod": sum(1 for s in suppliers if s.get("payMethod")),
+        "sup_withCreditLimit": sum(1 for s in suppliers if s.get("creditLimit") is not None),
+        "sup_withPaymentDays": sum(1 for s in suppliers if s.get("paymentDays") is not None),
+        "sup_creditLimitSum": round2(sum(s.get("creditLimit") or 0 for s in suppliers)),
+        "sup_nextCreditLimitSum": round2(sum(s.get("nextCreditLimit") or 0 for s in suppliers)),
+        "sup_paymentDaysAvg": _avg_vals([s.get("paymentDays") for s in suppliers]),
+        "sup_nextPaymentDaysAvg": _avg_vals([s.get("nextPaymentDays") for s in suppliers]),
+        "sup_amountSum": round2(sum(s.get("amount") or 0 for s in suppliers)),
+        "sup_varietySum": sum(s.get("varietyCount") or 0 for s in suppliers),
+        "sup_ledgerRows": ledger_info.get("rows", 0),
+        "sup_ledgerMatched": ledger_info.get("matched", 0),
+        "sup_ledgerUnmatched": ledger_info.get("unmatched", 0),
         # 品种周转（新口径）
         "turnItems": len(turn_items),
         "turn_withZb": sum(1 for t in turn_items if t["channels"]["zhongbao"]["stock"] > 0),
@@ -1137,9 +1501,18 @@ def build(xlsx_path, payments_path=None):
         "meta": {
             "source": "看板数据.xlsx",
             "generatedAt": datetime.date.today().isoformat(),
-            "sheets": ["采购 入库日期", "日销售数据", "摇钱树库存", "供应商情况", zb_sheet or "中宝库存1229"] + ([PAYMENT_SHEET] if pay_info.get("sheet") else []),
+            "sheets": ["采购 入库日期", "日销售数据", "摇钱树库存", "供应商情况", zb_sheet or "中宝库存1229"],
             "sellingCols": {"sales7": "安全库存(近7天销量)", "sales30": "安全库存(近30天销量)"},
             "salesChannel": "汇总（= 仓库 + 门店，每个门店的销量汇总）",
+            "salesSource": SALES_SOURCE_NAME,
+            "salesSourceUrl": SALES_SOURCE_URL,
+            "yqSourceName": YQ_SOURCE_NAME,
+            "yqSourceUrl": YQ_SOURCE_URL,
+            "yqSheet": yq_override_sheet,
+            "zbSourceName": ZB_SOURCE_NAME,
+            "inboundSource": INBOUND_SOURCE_NAME,
+            "purchaseSheet": purchase_override_sheet,
+            "zbOverrideSheet": zb_override_sheet,
             "purchaseRange": " ~ ".join(summary["purchaseRange"]) if summary["purchaseRange"] and summary["purchaseRange"][0] else "",
             "salesRange": " ~ ".join(sales_range),
             "sales7Range": " ~ ".join(sales7_range),
@@ -1147,20 +1520,19 @@ def build(xlsx_path, payments_path=None):
             "amountSource": "table" if has_table_amt else "cost",
             "ownerSheet": owner_sheet or "",
             "ownerSkippedRows": skipped_owner_rows,
-            "paymentSheet": pay_info.get("sheet", ""),
-            "paymentSource": pay_info.get("source", ""),
+            "supplierSchema": 2,
+            "supplierLedger": {
+                "source": ledger_info.get("source", ""),
+                "sheet": ledger_info.get("sheet", ""),
+                "rows": ledger_info.get("rows", 0),
+                "matched": ledger_info.get("matched", 0),
+                "unmatched": ledger_info.get("unmatched", 0),
+                "amountsFromLedger": bool(ledger_amounts),
+            },
             "amountCols": {k: (hdr2[i] if i is not None else "") for k, i in amt_cols.items()},
             "targetDays": TARGET_DAYS,
             "stores": STORE_NAMES,
             "summary": summary,
-            "contracts": {
-                "source": terms_meta.get("source", ""),
-                "updatedAt": terms_meta.get("updatedAt", ""),
-                "contractCount": terms_meta.get("contractCount", 0),
-                "matchedSuppliers": sup_contract_file,
-                "byContract": sup_contract,
-                "rules": terms_meta.get("rules", []),
-            },
         },
         "suppliers": suppliers,
         "turnItems": turn_items,
@@ -1169,9 +1541,16 @@ def build(xlsx_path, payments_path=None):
 
 
 def main():
-    xlsx = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_XLSX
-    payments = sys.argv[2] if len(sys.argv) > 2 else PAYMENTS_XLSX
-    seed, summary = build(xlsx, payments)
+    flags = set(a for a in sys.argv[1:] if a.startswith("--"))
+    pos = [a for a in sys.argv[1:] if not a.startswith("--")]
+    xlsx = pos[0] if len(pos) > 0 else DEFAULT_XLSX
+    payments = pos[1] if len(pos) > 1 else PAYMENTS_XLSX
+    sales = pos[2] if len(pos) > 2 else None
+    yq = pos[3] if len(pos) > 3 else None
+    inbound = pos[4] if len(pos) > 4 else None
+    zb = pos[5] if len(pos) > 5 else None
+    ledger = pos[6] if len(pos) > 6 else None
+    seed, summary = build(xlsx, payments, sales, yq, inbound, zb, ledger, ledger_amounts=("--ledger-amounts" in flags))
     os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
     payload = json.dumps(seed, ensure_ascii=False, separators=(",", ":"))
     with open(OUT_PATH, "w", encoding="utf-8", newline="\n") as f:
